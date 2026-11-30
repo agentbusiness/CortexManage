@@ -14,7 +14,7 @@ use cc_protocol::RpcError;
 use cc_protocol::contracts::charter;
 use cc_protocol::contracts::manage::{CommitParams, ConvergeAnswer, ConvergeParams, Evidence, Finding, Gate, RulesAnswer, RulesParams, flow, kinds};
 use cc_protocol::contracts::now_ms;
-use cc_protocol::contracts::runner::{self, Facts};
+use cc_protocol::contracts::runner;
 use cc_protocol::contracts::standard;
 use serde_json::json;
 use std::sync::Arc;
@@ -76,7 +76,9 @@ fn finding(title: String, evidence: &str) -> Finding {
     Finding { title, evidence: evidence.to_owned() }
 }
 
-pub async fn run(manager: &Arc<Manager>, package_id: &str, facts: &Facts, which: Which) -> Outcome {
+/// `replanned`: the builder's own tasks when it replanned (empty: the plan's). Converge holds the
+/// diff to the tasks that were built, since the plan was advice.
+pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which, replanned: &[runner::Task]) -> Outcome {
     let mut outcome = Outcome::default();
     let Ok(package) = manager.package(package_id) else { return outcome };
     let Ok(repo) = manager.repo(&package.repo) else { return outcome };
@@ -105,17 +107,8 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, facts: &Facts, which:
     let files = if whole.files.is_empty() { diff::files(&whole.diff) } else { whole.files.clone() };
 
     if which == Which::All {
-        // Scope: nothing changed outside every task's scope.
-        if facts.out_of_scope.is_empty() {
-            record(manager, package_id, "scope", "passed", Vec::new()).await;
-            outcome.summary.push(manager.t("proof_scope", &[]));
-        } else {
-            let findings = facts.out_of_scope.iter().map(|file| finding(manager.t("gate_scope", &[("file", file)]), file)).collect();
-            record(manager, package_id, "scope", "failed", findings).await;
-            for file in &facts.out_of_scope {
-                outcome.failed.push((task_for_file(&points, file), manager.t("rework_scope", &[("file", file)])));
-            }
-        }
+        // No scope gate: a task's files are the plan's advice, and the builder may go past them.
+        // What may not change is the standard's gate below and the protected files' rule (W5).
 
         // Standard: no standard file changed, unless this is a standard change.
         #[derive(serde::Deserialize)]
@@ -294,7 +287,12 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, facts: &Facts, which:
     }
 
     // Converge: does the whole diff do the plan, and only the plan?
-    let params = ConvergeParams { points: points.iter().map(|joined| (joined.point.n, joined.point.title.clone(), joined.point.rules.clone())).collect(), diff: whole.diff.clone() };
+    let built: Vec<(u32, String, Vec<String>)> = if replanned.is_empty() {
+        points.iter().map(|joined| (joined.point.n, joined.point.title.clone(), joined.point.rules.clone())).collect()
+    } else {
+        replanned.iter().map(|task| (task.n, task.title.clone(), task.rules.clone())).collect()
+    };
+    let params = ConvergeParams { points: built.clone(), diff: whole.diff.clone() };
     let answer: ConvergeAnswer = match manager.peer(flow::CONVERGE, json!(params)).await {
         Ok(answer) => answer,
         Err(error) => wait_for!(flow::CONVERGE, error),
@@ -309,9 +307,9 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, facts: &Facts, which:
             outcome.failed.push((task_for_file(&points, file), manager.t("rework_extra", &[("file", file), ("why", why)])));
         }
         for (n, why) in &answer.missing {
-            let title = points.iter().find(|joined| joined.point.n == *n).map(|joined| joined.point.title.clone()).unwrap_or_default();
+            let title = built.iter().find(|(at, _, _)| at == n).map(|(_, title, _)| title.clone()).unwrap_or_default();
             findings.push(finding(manager.t("gate_converge_missing", &[("title", &title)]), why));
-            let task = if points.iter().any(|joined| joined.point.n == *n) { *n } else { last };
+            let task = if built.iter().any(|(at, _, _)| at == n) { *n } else { last };
             outcome.failed.push((task, manager.t("rework_missing", &[("title", &title), ("why", why)])));
         }
         record(manager, package_id, "converge", "failed", findings).await;

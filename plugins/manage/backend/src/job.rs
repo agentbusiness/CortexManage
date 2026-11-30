@@ -4,8 +4,8 @@
 //!
 //! Each running package has one task of its own that takes its messages in order: the runner's
 //! beats, the clock's ticks, a person's decisions. The runner computes the facts; the rules here
-//! are plain code over them. The model is asked two things only: after a checkpoint, whether the
-//! diff does what the task says; and for a held replan, whether each new task may be kept.
+//! are plain code over them. The model is asked one thing only: after a checkpoint, whether the
+//! diff does what the task says. A held replan is the builder's and is taken as it is.
 //!
 //! The ladder is the same for every rule, per rule and task: steer once, restart once, then a
 //! person. A steer is a fixed sentence of `data/texts.toml` with the fact filled in, ending with
@@ -19,7 +19,7 @@ use crate::service::{Manager, RUNNER_CALL, RUNNER_LAND, RUNNER_PREPARE};
 use crate::store::AskRec;
 use crate::{diff, pipeline, policy};
 use cc_protocol::contracts::charter;
-use cc_protocol::contracts::manage::{DriftAnswer, DriftParams, Intervention, Package, Point, Repo, Strip, Tier, ValidateAnswer, ValidateParams, WatchBeat, flow, kinds, stage, topics};
+use cc_protocol::contracts::manage::{DriftAnswer, DriftParams, Intervention, Package, Point, Repo, Strip, Tier, WatchBeat, flow, kinds, stage, topics};
 use cc_protocol::contracts::now_ms;
 use cc_protocol::contracts::runner::{self, Checkpoint, Facts, HeldApproval, HeldReplan, Task};
 use cc_protocol::contracts::standard;
@@ -51,7 +51,7 @@ const CALLS_WITHOUT_EDIT: u32 = 10;
 const CONTEXT_RESTARTS: u32 = 2;
 /// How often a landing is tried again after a rebase before a person is asked.
 const LAND_TRIES: u32 = 3;
-const RULES: [&str; 7] = ["W1", "W2", "W3", "W4", "W5", "W6", "W8"];
+const RULES: [&str; 6] = ["W1", "W2", "W3", "W5", "W6", "W8"];
 
 pub enum Msg {
     Beat(Box<Facts>),
@@ -284,13 +284,15 @@ async fn start(manager: &Arc<Manager>, id: &str) -> Result<(), Fail> {
         node
     };
     let on_runner = |error: RpcError| if away(&error) { Fail::Wait("runner.prepare", error) } else { Fail::Ask(error.message) };
-    let (points, first_title, goal, approach) = manager.store.read(|data| {
+    let (points, first_title, goal, approach, asked) = manager.store.read(|data| {
         let first = package.requests.first().cloned().unwrap_or_default();
         let title = data.requests.get(&first).map(|rec| rec.r.title.clone()).unwrap_or_default();
         let plans: Vec<&cc_protocol::contracts::manage::Plan> = package.requests.iter().filter_map(|id| data.plan(id)).map(|rec| &rec.plan).collect();
         let goal = plans.iter().map(|plan| plan.goal.trim()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
         let approach = plans.iter().map(|plan| plan.approach.trim()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
-        (packages::joined(data, &package), title, goal, approach)
+        // The words each request came with: the builder checks the plan against them.
+        let asked = package.requests.iter().filter_map(|id| data.requests.get(id)).map(|rec| rec.r.text.trim().to_owned()).filter(|text| !text.is_empty()).collect::<Vec<_>>();
+        (packages::joined(data, &package), title, goal, approach, asked)
     });
     if points.is_empty() {
         return Err(Fail::Ask(manager.t("declined_nothing", &[])));
@@ -382,6 +384,7 @@ async fn start(manager: &Arc<Manager>, id: &str) -> Result<(), Fail> {
         standard_change,
         approve: APPROVE.iter().map(|class| (*class).to_owned()).collect(),
         trailers,
+        asked,
     };
     let started: runner::Started = manager.runner(&node, runner::methods::START, json!(params), RUNNER_CALL).await.map_err(|error| if away(&error) { Fail::Wait("runner.start", error) } else { Fail::Ask(error.message) })?;
     let Some(updated) = manager.store.update_package(id, |package| {
@@ -1136,9 +1139,8 @@ impl Actor {
             }
             return;
         }
-        let file = facts.out_of_scope.first().cloned().unwrap_or_default();
-        let checks: [(&str, bool, String, String); 4] = [
-            ("W4", !facts.out_of_scope.is_empty(), self.m.t("fact_w4", &[("file", &facts.out_of_scope.join(", "))]), self.m.t("steer_w4", &[("file", &file), ("next", &next)])),
+        // A task's files (`touches`) are the plan's advice: a change outside them is no fault.
+        let checks: [(&str, bool, String, String); 3] = [
             (
                 "W1",
                 facts.same_failure >= SAME_FAILURE,
@@ -1295,49 +1297,24 @@ impl Actor {
         }
     }
 
-    /// CortexCode wants to replan. Each proposed task goes to the validator as a point of the
-    /// request; the replan is accepted when all are kept and the tier's floor does not rise.
+    /// CortexCode wants to replan: before task 1 its review of the plan, later what the work
+    /// showed. The plan was the small model's advice, so the builder's own plan is taken as it
+    /// is; what it may not touch is still held by W5, and done is still the gates and the walks.
     async fn replan(&mut self, facts: &Facts, replan: &HeldReplan) {
         let key = format!("{}|{}|{}", facts.session_id, replan.found, replan.tasks.len());
         if self.replan_seen == key {
             return;
         }
         let Some(package) = self.package() else { return };
-        let Some(repo) = self.repo(&package) else { return };
-        let charter = pipeline::charter_of(&self.m, &repo.id).await;
-        let (standard_change, _) = special(&self.m, &package);
-        let mut all_kept = true;
-        let mut proposed: Vec<Point> = Vec::new();
-        for task in &replan.tasks {
-            let mut point = point_of(task);
-            if !package.requests.contains(&point.request) {
-                point.request = package.requests.first().cloned().unwrap_or_default();
-            }
-            let (text, session) = self.m.store.read(|data| data.requests.get(&point.request).map(|rec| (rec.r.text.clone(), rec.r.session_id.clone())).unwrap_or_default());
-            // Not available is not an answer: the replan stays held and is asked again at the next beat.
-            let Ok(touched) = pipeline::standard_touches(&self.m, &repo, &point.touches).await else { return };
-            let params = ValidateParams { session_id: session, text, point: point.clone(), identity: charter.identity.clone(), laws: charter.laws.clone(), touches_standard: !standard_change && !touched.is_empty() };
-            let Ok(answer) = self.m.peer::<ValidateAnswer>(flow::VALIDATE, json!(params)).await else { return };
-            if answer.verdict.trim() != "keep" || answer.reason.trim().is_empty() {
-                all_kept = false;
-            }
-            proposed.push(point);
-        }
-        let accept = all_kept;
-        let answer = runner::ReplanAnswer { job_id: package.job_id.clone(), attempt: package.attempt, accept };
+        let answer = runner::ReplanAnswer { job_id: package.job_id.clone(), attempt: package.attempt, accept: true };
         if let Err(error) = self.call::<Value>(runner::methods::REPLAN_ANSWER, json!(answer), RUNNER_CALL).await {
             tracing::warn!(package = %self.id, error = %error.message, "the replan was not answered; it is answered at the next beat");
             return;
         }
         self.replan_seen = key;
         let task = facts.task.max(1);
-        if accept {
-            self.replanned = replan.tasks.clone();
-            self.intervene("replan", &replan.found, "note", &self.m.t("replan_accepted", &[("count", &replan.tasks.len().to_string())]), task).await;
-            return;
-        }
-        let why = self.m.t("replan_refused", &[]);
-        self.intervene("replan", &replan.found, "refuse", &why, task).await;
+        self.replanned = replan.tasks.clone();
+        self.intervene("replan", &replan.found, "note", &self.m.t("replan_accepted", &[("count", &replan.tasks.len().to_string())]), task).await;
     }
 
     /// The run stopped. Why it stopped decides what happens next, one action per reason.
@@ -1389,8 +1366,7 @@ impl Actor {
         if self.facts.is_none() {
             self.refresh_quietly().await;
         }
-        let facts = self.facts.clone().unwrap_or_default();
-        let outcome = gates::run(&self.m, &self.id, &facts, Which::All).await;
+        let outcome = gates::run(&self.m, &self.id, Which::All, &self.replanned).await;
         self.drop_old_beats();
         self.after_gates(outcome).await;
     }
@@ -1576,8 +1552,7 @@ impl Actor {
                 self.ask("stuck", "subject_stuck", &detail, &["rerun", "take_over", "decline"], "land").await;
                 return;
             }
-            let facts = self.facts.clone().unwrap_or_default();
-            let outcome = gates::run(&self.m, &self.id, &facts, Which::Proof).await;
+            let outcome = gates::run(&self.m, &self.id, Which::Proof, &self.replanned).await;
             self.drop_old_beats();
             if self.pending(&outcome).await {
                 return;

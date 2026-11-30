@@ -122,6 +122,10 @@ pub struct PlanPut {
     #[serde(default)]
     pub approach: String,
     pub tasks: Vec<PlanPutTask>,
+    /// A runner's job: each request in the words it came with. The plan is then advice: the
+    /// session reviews it against these words before task 1 and may replan.
+    #[serde(default)]
+    pub asked: Vec<String>,
 }
 
 /// `chatflow.plan.put`.
