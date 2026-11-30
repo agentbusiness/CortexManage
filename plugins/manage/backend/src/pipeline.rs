@@ -158,7 +158,15 @@ async fn go(manager: &Arc<Manager>, id: &str, run: u64) {
             return;
         }
         let on = match rec.r.stage.as_str() {
+            // A failure an app reported is matched as it arrives, before it is read: many reports
+            // of one failure come at once, and each would otherwise be read and planned first.
+            stage::ARRIVED if !rec.r.fingerprint.is_empty() => match packages::merge_same(manager, &rec).await {
+                Ok(true) | Err(()) => false,
+                Ok(false) => manager.is_current(id, run) && assess(manager, &rec, run).await,
+            },
             stage::ARRIVED => assess(manager, &rec, run).await,
+            // A report was matched when it arrived.
+            stage::ASSESSED if !rec.r.fingerprint.is_empty() => plan(manager, &rec, run).await,
             stage::ASSESSED => match packages::merge_same(manager, &rec).await {
                 // It was merged into an older request, or the chat flow did not answer.
                 Ok(true) | Err(()) => false,

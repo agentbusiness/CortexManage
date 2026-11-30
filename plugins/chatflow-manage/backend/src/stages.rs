@@ -12,7 +12,7 @@ use crate::flow::Flow;
 use crate::llm::{self, Ask};
 use crate::schemas::{self, FILES, POINTS, Shape};
 use cc_protocol::contracts::manage::{
-    AssessParams, AssessedParams, ConvergeAnswer, ConvergeParams, DriftAnswer, DriftParams, MatchAnswer, MatchParams, Question, Tier, ValidateAnswer, ValidateParams, WhyAnswer,
+    AssessParams, AssessedParams, ConvergeAnswer, ConvergeParams, DriftAnswer, DriftParams, MatchAnswer, MatchParams, Question, SameAnswer, SameParams, Tier, ValidateAnswer, ValidateParams, WhyAnswer,
 };
 use cc_protocol::contracts::model::ChatMessage;
 use cc_protocol::{RpcError, codes};
@@ -281,6 +281,20 @@ pub fn read_match(value: &Value) -> Result<MatchAnswer, String> {
     serde_json::from_value(value.clone()).map_err(|error| error.to_string())
 }
 
+/// SAME's answer: `same_as` is one of `ids` or `none` (law 3: the model names a line the host finds).
+pub fn read_same(value: &Value, ids: &[String]) -> Result<SameAnswer, String> {
+    let mut answer: SameAnswer = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    answer.same_as = answer.same_as.trim().to_owned();
+    if answer.same_as.eq_ignore_ascii_case("none") || answer.same_as.is_empty() {
+        answer.same_as = "none".into();
+        return Ok(answer);
+    }
+    if ids.iter().any(|id| *id == answer.same_as) {
+        return Ok(answer);
+    }
+    Err(String::from("not listed"))
+}
+
 /// VALIDATE's answers; the verdict is the host's (see `Flow::validate`), never the model's.
 pub fn read_validate(value: &Value) -> Result<ValidateAnswer, String> {
     let answer = |field: &str| value.get(field).and_then(Value::as_bool).ok_or_else(|| format!("`{field}` must be true or false"));
@@ -390,6 +404,21 @@ impl Flow {
         let asked = Asked { stage: "MATCH", evidence, step: data.text("match_step", &[]), shape };
         let answer = self.decide(&data, asked, cancel, read_match).await?;
         Ok(answer.unwrap_or_else(|_| MatchAnswer { relation: "unrelated".into(), because: data.text("match_unreadable", &[]) }))
+    }
+
+    pub async fn same(&self, params: SameParams, cancel: &CancellationToken) -> Result<SameAnswer, RpcError> {
+        let data = self.data()?;
+        let shape = data.shape(data.stage("SAME")?).cloned().ok_or_else(|| RpcError::internal("SAME has no schema"))?;
+        let ids: Vec<String> = params.candidates.iter().map(|candidate| candidate.id.clone()).collect();
+        if ids.is_empty() {
+            return Ok(SameAnswer { same_as: "none".into(), because: String::new() });
+        }
+        let items: Vec<String> =
+            params.candidates.iter().map(|candidate| data.text("same_item", &[("id", &candidate.id), ("title", candidate.title.trim()), ("text", candidate.text.trim())])).collect();
+        let evidence = blocks(&[data.text("same_new", &[("title", params.title.trim()), ("text", params.text.trim())]), data.text("same_list", &[("items", &items.join("\n\n"))])]);
+        let asked = Asked { stage: "SAME", evidence, step: data.text("same_step", &[]), shape };
+        let answer = self.decide(&data, asked, cancel, |value| read_same(value, &ids).map_err(|_| data.text("same_not_listed", &[("ids", &ids.join(", "))]))).await?;
+        Ok(answer.unwrap_or_else(|_| SameAnswer { same_as: "none".into(), because: data.text("same_unreadable", &[]) }))
     }
 
     pub async fn validate(&self, params: ValidateParams, cancel: &CancellationToken) -> Result<ValidateAnswer, RpcError> {

@@ -314,6 +314,10 @@ impl Manager {
             manager.loaded.send_replace(true);
             inbox::settle_old(&manager).await;
             manager.go_on();
+            {
+                let manager = manager.clone();
+                tokio::spawn(async move { packages::sweep(&manager).await });
+            }
             job::catch_up_releases(&manager).await;
             manager.clock().await;
         });

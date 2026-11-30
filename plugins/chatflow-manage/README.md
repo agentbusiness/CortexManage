@@ -26,6 +26,7 @@ The manager's questions (`manage::flow`), each one model call in a context of it
 |---|---|---|
 | `assess` | `AssessedParams` | `because` (and `urgent_because` when urgent) must be words of the request; not actionable needs its questions. Else: major, not urgent, actionable. Questions are kept only when not actionable. |
 | `match` | `MatchAnswer` | Else: `unrelated`. |
+| `same` | `SameAnswer` | One question for a new request against a list of others: `same_as` must be an id of the list or `none`. No list answers `none` without a model call. Else: `none`. |
 | `plan` | `Plan` | Tasks numbered from 1; a task depends only on earlier ones; a `command` walk has its command; limits never zero; at most 12 tasks. No usable plan is an error. |
 | `validate` | `ValidateAnswer` | A verdict without a reason is `ask`; `keep` with one of the five answers false is `ask`; a point on a standard file is never `standard_safe`. Else: `ask`. |
 | `drift` | `DriftAnswer` | A yes without a file and a line is a no. An empty diff is a no without a model call. Else: no. Whether the line is in the diff is the caller's check. |
@@ -67,8 +68,8 @@ validate is left out; the shipped one stays in use, and the probe names it.
 ```
 stages.toml     per stage: model tag, prompts, schema, token limit; the tool loop's limits; sampling
 texts.toml      the blocks and last lines of each question, tool texts, the few texts a person reads
-prompts/        assess match discover plan plan_fields validate drift converge digest why
-schemas/        assess match plan validate drift converge why
+prompts/        assess match same discover plan plan_fields validate drift converge digest why
+schemas/        assess match same plan validate drift converge why
 ```
 
 The prompts follow CortexCode's rules for model-facing text: short numbered steps, one reason per

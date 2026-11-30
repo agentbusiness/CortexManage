@@ -7,7 +7,7 @@ use crate::inbox::{self, NewAsk};
 use crate::service::Manager;
 use crate::store::{Data, ReqRec};
 use crate::{job, pipeline, policy};
-use cc_protocol::contracts::manage::{MatchAnswer, MatchParams, Package, PackageEditParams, Point, Tier, flow, kinds, stage};
+use cc_protocol::contracts::manage::{MatchAnswer, MatchParams, Package, PackageEditParams, Point, SameAnswer, SameCandidate, SameParams, Tier, flow, kinds, stage};
 use cc_protocol::contracts::now_ms;
 use cc_protocol::{RpcError, codes};
 use serde_json::json;
@@ -284,10 +284,11 @@ async fn join(manager: &Arc<Manager>, package_id: &str, id: &str, why: &str) {
     manager.changed("inbox", "", &package.repo);
 }
 
-/// Right after a request is read: is it the same as one already open in its repository and not
-/// yet being built? Then the newer of the two becomes a report on the older one, so many reports
-/// of one problem are one piece of work. True when `rec` itself was merged away (its run ends).
-/// Err when the chat flow did not answer (the request waits and is tried again).
+/// Is the request the same as one already open in its repository and not yet being built? Then
+/// the newer of the two becomes a report on the older one, so many reports of one problem are one
+/// piece of work. Then: is it what was already done? One model question for a whole list, not one
+/// per pair. True when `rec` itself was merged away (its run ends). Err when the chat flow did not
+/// answer (the request waits and is tried again).
 pub async fn merge_same(manager: &Arc<Manager>, rec: &ReqRec) -> Result<bool, ()> {
     // A person reopened it: they want it done, whatever it resembles.
     if rec.reopened {
@@ -304,29 +305,18 @@ pub async fn merge_same(manager: &Arc<Manager>, rec: &ReqRec) -> Result<bool, ()
         found.sort_by_key(|other| other.r.created_ms);
         found
     });
-    for other in others {
-        let params = MatchParams { a_title: other.r.title.clone(), a_text: other.r.text.clone(), b_title: rec.r.title.clone(), b_text: rec.r.text.clone() };
-        let answer: MatchAnswer = match manager.peer(flow::MATCH, json!(params)).await {
-            Ok(answer) => answer,
-            Err(error) => {
-                manager.unavailable(&format!("request:{}", rec.r.id), flow::MATCH, std::slice::from_ref(&rec.r.session_id), &error).await;
-                return Err(());
-            }
-        };
-        if answer.relation.trim() != "same" {
-            continue;
-        }
+    let candidates: Vec<SameCandidate> = others.iter().map(|other| candidate(&other.r.id, &other.r.title, &other.r.text)).collect();
+    if let Some((other, because)) = same_as(manager, rec, candidates).await? {
         // Either may have moved on while the model thought.
         let still = |id: &str| manager.request(id).map(|now| now.r.ended_as.is_empty() && early.contains(&now.r.stage.as_str())).unwrap_or(false);
-        if !still(&rec.r.id) || !still(&other.r.id) {
-            continue;
+        if still(&rec.r.id) && still(&other) {
+            let created = |id: &str| manager.request(id).map(|now| now.r.created_ms).unwrap_or_default();
+            let (older, newer) = if created(&other) <= rec.r.created_ms { (other.clone(), rec.r.id.clone()) } else { (rec.r.id.clone(), other.clone()) };
+            // The newer one leaves the held package it may be in.
+            take_out(manager, &newer);
+            merge(manager, &older, &newer, &because).await;
+            return Ok(newer == rec.r.id);
         }
-        let (older, newer) = if other.r.created_ms <= rec.r.created_ms { (&other.r.id, &rec.r.id) } else { (&rec.r.id, &other.r.id) };
-        if newer != &rec.r.id {
-            take_out(manager, newer);
-        }
-        merge(manager, older, newer, answer.because.trim()).await;
-        return Ok(newer == &rec.r.id);
     }
     // Then what was already done: the repository's ledger, and finished work still on the board.
     let mut done = crate::ledger::done(manager, &rec.r.repo).await;
@@ -351,21 +341,75 @@ pub async fn merge_same(manager: &Arc<Manager>, rec: &ReqRec) -> Result<bool, ()
             done.push(entry);
         }
     }
-    for entry in done {
-        let params = MatchParams { a_title: entry.title.clone(), a_text: entry.text.clone(), b_title: rec.r.title.clone(), b_text: rec.r.text.clone() };
-        let answer: MatchAnswer = match manager.peer(flow::MATCH, json!(params)).await {
+    let mut listed: Vec<SameCandidate> = Vec::new();
+    for entry in &done {
+        if !listed.iter().any(|known| known.id == entry.request) {
+            listed.push(candidate(&entry.request, &entry.title, &entry.text));
+        }
+    }
+    if let Some((request, _)) = same_as(manager, rec, listed).await?
+        && let Some(entry) = done.iter().find(|entry| entry.request == request)
+    {
+        already_done(manager, rec, entry).await;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// The characters of a request's text the model reads in a list (the office model's share is 32k
+/// tokens), and how many requests one question lists.
+const SAME_TEXT: usize = 600;
+const SAME_NEW_TEXT: usize = 1500;
+const SAME_LIST: usize = 10;
+
+fn candidate(id: &str, title: &str, text: &str) -> SameCandidate {
+    SameCandidate { id: id.to_owned(), title: title.to_owned(), text: text.chars().take(SAME_TEXT).collect() }
+}
+
+/// The one of `candidates` the request is the same as, with the model's sentence; one question per
+/// [`SAME_LIST`] of them. The id the model names is one of the list (the chat flow checks it, and
+/// so does this).
+async fn same_as(manager: &Arc<Manager>, rec: &ReqRec, candidates: Vec<SameCandidate>) -> Result<Option<(String, String)>, ()> {
+    for chunk in candidates.chunks(SAME_LIST) {
+        let params = SameParams { title: rec.r.title.clone(), text: rec.r.text.chars().take(SAME_NEW_TEXT).collect(), candidates: chunk.to_vec() };
+        let answer: SameAnswer = match manager.peer(flow::SAME, json!(params)).await {
             Ok(answer) => answer,
             Err(error) => {
-                manager.unavailable(&format!("request:{}", rec.r.id), flow::MATCH, std::slice::from_ref(&rec.r.session_id), &error).await;
+                manager.unavailable(&format!("request:{}", rec.r.id), flow::SAME, std::slice::from_ref(&rec.r.session_id), &error).await;
                 return Err(());
             }
         };
-        if answer.relation.trim() == "same" {
-            already_done(manager, rec, &entry).await;
-            return Ok(true);
+        let named = answer.same_as.trim();
+        if chunk.iter().any(|candidate| candidate.id == named) {
+            return Ok(Some((named.to_owned(), answer.because.trim().to_owned())));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Once at start: the open reports not yet built are matched again with one question each, so the
+/// duplicates that came in before reports were matched on arrival become one piece of work. Those
+/// still being read are matched by their own run.
+pub async fn sweep(manager: &Arc<Manager>) {
+    let ids: Vec<String> = manager.store.read(|data| {
+        let mut found: Vec<&ReqRec> = data
+            .requests
+            .values()
+            .filter(|rec| rec.r.ended_as.is_empty() && !rec.r.fingerprint.is_empty() && matches!(rec.r.stage.as_str(), stage::ASSESSED | stage::PLANNED | stage::VALIDATED | stage::HELD))
+            .collect();
+        found.sort_by_key(|rec| std::cmp::Reverse(rec.r.created_ms));
+        found.into_iter().map(|rec| rec.r.id.clone()).collect()
+    });
+    for id in ids {
+        let Ok(rec) = manager.request(&id) else { continue };
+        if !rec.r.ended_as.is_empty() {
+            continue;
+        }
+        if merge_same(manager, &rec).await.is_err() {
+            // The chat flow does not answer: the runs of the requests match them when it does.
+            return;
+        }
+    }
 }
 
 /// The request asks for what is already done: it is closed as one more report of that work, with

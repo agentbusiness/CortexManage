@@ -11,7 +11,7 @@
 use crate::data::Data;
 use cc_protocol::contracts::chatflow::{Attachment, AttachmentPutParams, FlowState, RunningResult, TurnResult, verbs};
 use cc_protocol::contracts::frame::{kinds, methods as frame_methods};
-use cc_protocol::contracts::manage::{AssessParams, CommitParams, ConvergeParams, DeliveryParams, DriftParams, MatchParams, PlanParams, RequestFile, RulesParams, SayParams, ValidateParams, flow as stage_methods, methods as manage_methods};
+use cc_protocol::contracts::manage::{AssessParams, CommitParams, ConvergeParams, DeliveryParams, DriftParams, MatchParams, PlanParams, SameParams, RequestFile, RulesParams, SayParams, ValidateParams, flow as stage_methods, methods as manage_methods};
 use cc_protocol::{Ctx, PluginEnv, RpcError, codes, parse_params, to_value};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 pub const CATEGORY: &str = stage_methods::CATEGORY;
 
 /// Every verb the flow serves (its hello's `provides`).
-pub const VERBS: &[&str] = &[verbs::TURN, verbs::STEER, verbs::CANCEL, verbs::STATE, verbs::RUNNING, verbs::ATTACHMENT_PUT, "assess", "match", "plan", "validate", "drift", "converge", "digest", "why", "delivery", "commit", "rules"];
+pub const VERBS: &[&str] = &[verbs::TURN, verbs::STEER, verbs::CANCEL, verbs::STATE, verbs::RUNNING, verbs::ATTACHMENT_PUT, "assess", "match", "same", "plan", "validate", "drift", "converge", "digest", "why", "delivery", "commit", "rules"];
 
 /// Something in flight: a stage's model question, or a message on its way to the manage plugin.
 struct Run {
@@ -279,6 +279,11 @@ impl Flow {
                 let params: MatchParams = parse_params(params)?;
                 let running = self.begin("", "match", caller);
                 to_value(&self.match_pair(params, &running.cancel).await?)
+            }
+            "same" => {
+                let params: SameParams = parse_params(params)?;
+                let running = self.begin("", "same", caller);
+                to_value(&self.same(params, &running.cancel).await?)
             }
             "plan" => {
                 let params: PlanParams = parse_params(params)?;

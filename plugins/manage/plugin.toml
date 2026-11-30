@@ -40,7 +40,7 @@ uses = [
   "memory.stream.append", "memory.stream.read", "memory.stream.topics",
   "frame.project.open", "frame.session.create", "frame.session.update", "frame.journal.append", "frame.journal.patch",
   "mesh.link", "mesh.peers",
-  "chatflow-manage.assess", "chatflow-manage.match", "chatflow-manage.plan", "chatflow-manage.validate",
+  "chatflow-manage.assess", "chatflow-manage.match", "chatflow-manage.same", "chatflow-manage.plan", "chatflow-manage.validate",
   "chatflow-manage.drift", "chatflow-manage.converge", "chatflow-manage.digest", "chatflow-manage.why",
   "chatflow-manage.delivery", "chatflow-manage.commit", "chatflow-manage.rules",
   "vcs.github.credential", "vcs.github.file", "vcs.github.tree", "vcs.github.rules", "vcs.github.workflows",

@@ -1066,6 +1066,9 @@ pub mod flow {
     pub const ASSESS: &str = "chatflow-manage.assess";
     /// [`super::MatchParams`] -> [`super::MatchAnswer`].
     pub const MATCH: &str = "chatflow-manage.match";
+    /// [`super::SameParams`] -> [`super::SameAnswer`]: one question for a new request against a
+    /// list, answered with the id of the one it is the same as, or `none`.
+    pub const SAME: &str = "chatflow-manage.same";
     /// [`super::PlanParams`] -> [`super::Plan`].
     pub const PLAN: &str = "chatflow-manage.plan";
     /// [`super::ValidateParams`] -> [`super::ValidateAnswer`].
@@ -1191,6 +1194,29 @@ pub struct MatchAnswer {
     pub relation: String,
     #[serde(default)]
     pub because: String,
+}
+
+/// A new request and the requests it may be the same as: one question for the whole list.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SameParams {
+    pub title: String,
+    pub text: String,
+    pub candidates: Vec<SameCandidate>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SameCandidate {
+    pub id: String,
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SameAnswer {
+    #[serde(default)]
+    pub because: String,
+    /// The id of a candidate (the host checks it is one), or `none`.
+    pub same_as: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

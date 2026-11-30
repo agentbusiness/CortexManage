@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "properties": {
+    "because": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "same_as": {
+      "type": "string",
+      "maxLength": 40
+    }
+  },
+  "required": [
+    "because",
+    "same_as"
+  ],
+  "additionalProperties": false
+}

@@ -79,6 +79,7 @@ fn probe(env: &PluginEnv) -> Vec<ProbeCheck> {
     let stages: &[(&str, Read)] = &[
         ("ASSESS", |value, _| stages::read_assess(value, "CT-0001").map(|_| ())),
         ("MATCH", |value, _| stages::read_match(value).map(|_| ())),
+        ("SAME", |value, _| stages::read_same(value, &["sample".to_owned()]).map(|_| ())),
         ("PLAN", |value, data| {
             let plan = plan::read_plan(value, "CT-0001", Tier::Minor, data)?;
             let walk = plan.points.first().and_then(|point| point.walks.first()).ok_or("the plan's schema gives a task no walk")?;

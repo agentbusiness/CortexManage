@@ -56,6 +56,14 @@ schema = "match"
 sampling = "decision"
 max_tokens = 200
 
+# One new request against the list of open ones (or of done work): which one is it the same as.
+[stage.SAME]
+tag = "office"
+prompts = ["same"]
+schema = "same"
+sampling = "decision"
+max_tokens = 200
+
 # PLAN's reading before the plan: the only call that is offered tools (read, search, tree). No
 # thinking: choosing the next read needs none, and a thought cut off at its budget loses the call.
 [stage.DISCOVER]

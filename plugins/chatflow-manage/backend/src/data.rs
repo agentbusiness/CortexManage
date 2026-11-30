@@ -21,6 +21,7 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("texts.toml", include_str!("../data/texts.toml")),
     ("prompts/assess.md", include_str!("../data/prompts/assess.md")),
     ("prompts/match.md", include_str!("../data/prompts/match.md")),
+    ("prompts/same.md", include_str!("../data/prompts/same.md")),
     ("prompts/discover.md", include_str!("../data/prompts/discover.md")),
     ("prompts/plan.md", include_str!("../data/prompts/plan.md")),
     ("prompts/plan_fields.md", include_str!("../data/prompts/plan_fields.md")),
@@ -36,6 +37,7 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("prompts/rules.md", include_str!("../data/prompts/rules.md")),
     ("schemas/assess.json", include_str!("../data/schemas/assess.json")),
     ("schemas/match.json", include_str!("../data/schemas/match.json")),
+    ("schemas/same.json", include_str!("../data/schemas/same.json")),
     ("schemas/plan.json", include_str!("../data/schemas/plan.json")),
     ("schemas/validate.json", include_str!("../data/schemas/validate.json")),
     ("schemas/drift.json", include_str!("../data/schemas/drift.json")),
@@ -46,7 +48,7 @@ const EMBEDDED: &[(&str, &str)] = &[
 ];
 
 /// The stages the flow runs; each must be in `stages.toml`.
-pub const STAGES: &[&str] = &["ASSESS", "MATCH", "DISCOVER", "PLAN", "VALIDATE", "DRIFT", "CONVERGE", "DIGEST", "WHY", "REPLY", "DELIVERY_READ", "DELIVERY", "COMMIT", "RULES"];
+pub const STAGES: &[&str] = &["ASSESS", "MATCH", "SAME", "DISCOVER", "PLAN", "VALIDATE", "DRIFT", "CONVERGE", "DIGEST", "WHY", "REPLY", "DELIVERY_READ", "DELIVERY", "COMMIT", "RULES"];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,6 +129,7 @@ fn no_effort() -> String {
 const SCHEMA_NEEDS: &[(&str, &[&str])] = &[
     ("assess", &["because", "kind", "surface", "major_because", "tier", "urgent_because", "questions", "title"]),
     ("match", &["because", "relation"]),
+    ("same", &["because", "same_as"]),
     ("plan", &["analysis", "goal", "approach", "architecture", "risks", "tasks", "note"]),
     ("validate", &["necessary", "sensible", "fits", "provable", "reason"]),
     ("drift", &["file", "line", "reason", "does_it"]),
