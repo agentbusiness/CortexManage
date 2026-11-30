@@ -340,7 +340,7 @@ async fn failure(manager: &Arc<Manager>, repo: &RepoRec, sender: &Sender, record
         node: sender.machine.node.clone(),
     };
     let params = RequestCreateParams { repo: repo.repo.id.clone(), text, title, ..RequestCreateParams::default() };
-    if let Err(error) = manager.open_request(params, from, Some(record.fingerprint.clone())).await {
+    if let Err(error) = manager.open_request(params, from, Some((record.fingerprint.clone(), record.level == "PANIC"))).await {
         tracing::warn!(repo = %repo.repo.id, error = %error.message, "a reported failure could not become a request");
     }
 }

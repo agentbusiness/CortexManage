@@ -787,8 +787,8 @@ impl Manager {
     }
 
     /// Open a request and start its flow; `report` is the fingerprint of the failure an app
-    /// reported.
-    pub(crate) async fn open_request(self: &Arc<Self>, params: RequestCreateParams, from: From, report: Option<String>) -> Result<Value, RpcError> {
+    /// reported, and whether the app declared it a panic (the process crashed).
+    pub(crate) async fn open_request(self: &Arc<Self>, params: RequestCreateParams, from: From, report: Option<(String, bool)>) -> Result<Value, RpcError> {
         let said = params.text.trim().to_owned();
         if said.is_empty() && params.attachments.is_empty() {
             return Err(RpcError::invalid_params("a request needs a text: what should change"));
@@ -823,7 +823,7 @@ impl Manager {
             })
             .await?;
         let id = self.store.next_request_id(&repo.repo.id).ok_or_else(|| RpcError::not_found(format!("no repository `{}`", params.repo)))?;
-        let fingerprint = report.unwrap_or_default();
+        let (fingerprint, crashed) = report.unwrap_or_default();
         let now = now_ms();
         let rec = ReqRec {
             r: Request {
@@ -842,6 +842,7 @@ impl Manager {
             stages: vec![(stage::ARRIVED.into(), now)],
             urgent_person: params.urgent,
             title_auto: params.title.trim().is_empty(),
+            crashed,
             ..ReqRec::default()
         };
         let arrived = rec.clone();

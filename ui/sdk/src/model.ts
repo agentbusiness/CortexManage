@@ -7,10 +7,6 @@
 import { useEffect, useState } from 'react';
 import { useEvent, useQuery, type QueryResult } from './runtime';
 
-/** The variant CortexManage is configured to run (the model plugin's default). Anything else is a
- * test instance and is labelled as one. (Contract request: model.variants says which is default.) */
-export const DEFAULT_MODEL_VARIANT = 'qwen3.8-27b-m';
-
 export interface ModelInfoData {
   model_id: string;
   variant: string;
@@ -41,9 +37,9 @@ export type ModelPhase = 'unknown' | 'unavailable' | 'starting' | 'installing' |
 export interface ModelState {
   phase: ModelPhase;
   variant: string | null;
-  /** The variant the model plugin is configured to run. */
-  configuredVariant: string;
-  /** Not the configured default variant: a test instance. */
+  /** The variant the model plugin says it is configured to run; null when it does not say. */
+  configuredVariant: string | null;
+  /** The loaded variant differs from the one the plugin declares: a test instance. */
   testVariant: boolean;
   /** Why it failed, as the model plugin says it. */
   reason: string | null;
@@ -122,13 +118,14 @@ export function useModelState({ watchSlots = false }: { watchSlots?: boolean } =
   else if (!data && install && (install.phase === 'download' || install.phase === 'verify')) phase = 'installing';
   else if (data) phase = 'ready';
   const variant = data?.variant ?? event?.variant ?? null;
-  const configured: string = data?.extra?.configured_variant ?? DEFAULT_MODEL_VARIANT;
+  // Only what the model plugin declares: with no configured variant, nothing is a test instance.
+  const configured = data?.extra?.configured_variant ?? null;
   return {
     phase,
     variant,
     configuredVariant: configured,
     // A test instance: the loaded variant differs from the one the model plugin is configured to run.
-    testVariant: variant !== null && variant !== configured,
+    testVariant: variant !== null && configured !== null && variant !== configured,
     reason: (phase === 'failed' ? event?.error : null) ?? null,
     ctx: data?.ctx_total ?? null,
     ctxNative: data?.ctx_native ?? null,

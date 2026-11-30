@@ -284,7 +284,10 @@ async fn assess(manager: &Arc<Manager>, rec: &ReqRec, run: u64) -> bool {
     let tier_because = if major { answer.major_because.trim().to_owned() } else if reported { manager.t("because_reported", &[]) } else { answer.because.trim().to_owned() };
     let tier_because = tier_because.as_str();
     let (kind, urgent_model, urgent_because) = if reported {
-        ("fix".to_owned(), true, manager.t("urgent_reported", &[]))
+        // Urgent only when the app declared that its process crashed; any other failure waits in
+        // the hold like other work, so related fixes are built together. A person can still
+        // make it urgent.
+        if rec.crashed { ("fix".to_owned(), true, manager.t("urgent_reported", &[])) } else { ("fix".to_owned(), false, String::new()) }
     } else {
         (answer.kind.trim().to_lowercase(), answer.urgent && quoted, if quoted { answer.urgent_because.trim().to_owned() } else { String::new() })
     };

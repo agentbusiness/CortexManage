@@ -387,10 +387,35 @@ async fn same_as(manager: &Arc<Manager>, rec: &ReqRec, candidates: Vec<SameCandi
     Ok(None)
 }
 
-/// Once at start: the open reports not yet built are matched again with one question each, so the
+/// Once at start: the open reports not yet built are settled as not urgent unless their app
+/// crashed, and matched again with one question each, so the
 /// duplicates that came in before reports were matched on arrival become one piece of work. Those
 /// still being read are matched by their own run.
 pub async fn sweep(manager: &Arc<Manager>) {
+    // A report is urgent only when its app crashed: those made urgent before that rule, and not
+    // by a person, are settled again; a held one is placed again, where it may join other work.
+    let settle: Vec<String> = manager.store.read(|data| {
+        data.requests
+            .values()
+            .filter(|rec| rec.r.ended_as.is_empty() && !rec.r.fingerprint.is_empty() && !rec.crashed && rec.urgent_model && rec.urgent_person.is_none())
+            .filter(|rec| matches!(rec.r.stage.as_str(), stage::ASSESSED | stage::PLANNED | stage::VALIDATED | stage::HELD))
+            .map(|rec| rec.r.id.clone())
+            .collect()
+    });
+    for id in settle {
+        let Some(updated) = manager.store.update_request(&id, |rec| {
+            rec.urgent_model = false;
+            rec.r.urgent_because.clear();
+            pipeline::settle_urgent(rec);
+        }) else {
+            continue;
+        };
+        if updated.r.stage == stage::HELD && take_out(manager, &id) {
+            manager.store.set_stage(&id, stage::VALIDATED);
+            pipeline::spawn(manager, &id);
+        }
+        manager.changed("request", &id, &updated.r.repo);
+    }
     let ids: Vec<String> = manager.store.read(|data| {
         let mut found: Vec<&ReqRec> = data
             .requests

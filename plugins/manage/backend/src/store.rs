@@ -83,6 +83,9 @@ pub struct ReqRec {
     /// For a request an app reported: what a person wrote to it since. The report says what went
     /// wrong, never what the fix changes, so only these words can make it major.
     pub added: String,
+    /// For a request an app reported: the app declared the failure a panic (its process crashed).
+    /// Only that makes a report urgent by itself.
+    pub crashed: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -357,6 +360,7 @@ fn request_props(rec: &ReqRec) -> Map<String, Value> {
         ("fingerprint", json!(r.fingerprint)),
         ("plan_note", json!(rec.plan_note)),
         ("added", json!(rec.added)),
+        ("crashed", json!(rec.crashed)),
         ("created_ms", json!(r.created_ms)),
         ("updated_ms", json!(r.updated_ms)),
     ])
@@ -409,6 +413,7 @@ fn request_from(p: &Map<String, Value>) -> ReqRec {
         reopened: graph::flag(p, "reopened"),
         commit_message: graph::text(p, "commit_message"),
         added: graph::text(p, "added"),
+        crashed: graph::flag(p, "crashed"),
     }
 }
 
