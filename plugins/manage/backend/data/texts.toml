@@ -5,10 +5,10 @@
 
 # ---- to the builder: fixed sentences, ending with the next step --------------------------------
 # How to work, by the request's tag. Each task of the request carries its tag's text as a rule.
-work_fix = "This is a fix: something works wrongly. 1. Go straight to the code that fails: follow the error, its stack or the steps in the request. 2. A report may come from an older version: when the code here already prevents it, change nothing and reply with the lines that show it. 3. Otherwise change the smallest thing that makes it work, at the place it fails; do not redesign or restructure. Find the failing code now."
+work_fix = "This is a fix: something works wrongly. 1. Go straight to the code that fails: follow the error, its stack or the steps in the request, then find why it fails there. 2. A report may come from an older version: when the code here already prevents it, change nothing and reply with the lines that show it. 3. Otherwise fix the cause, where it is, even when that is not where the error shows; do not redesign or restructure. 4. Never make the error stop by loosening what it checks: no required field made optional, no wider schema, no prompt telling a model it may leave something out. Find why it fails now."
 work_change = "This is a change: new or different behaviour or look. 1. Read the code the request points at. 2. Plan only as much as the change needs, from the request's words, then build it. 3. When the code already does what is asked, change nothing and reply with the lines that show it. Start by reading what the request names."
 work_redesign = "This is a redesign: how the parts are divided changes. 1. Before you change anything, read the parts the request reaches. 2. Replan with a full plan: the parts, what moves where, in which order, and what proves each step. The manager takes your plan as it is. 3. Then build it task by task. Start by reading the parts the request names."
-brief_fix = "Fix what the request reports, at the place it fails."
+brief_fix = "Fix the cause of what the request reports, where the cause is."
 brief_change = "Make the change the request asks for, planned from its words and the code."
 brief_redesign = "Plan the redesign the request asks for, then build it."
 approval_refused = "This job may not use `{tool}` for that ({classes}): the plan does not list it. Do the task with what is in the workspace, without it. Then continue with: \"{next}\"."
