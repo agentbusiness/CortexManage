@@ -1263,8 +1263,8 @@ impl Manager {
         check("ids", ids_ok && !version.is_empty(), format!("version {version}, request ids like CT-0142"), started);
 
         let started = std::time::Instant::now();
-        let steer = self.t("steer_w3", &[("calls", "12"), ("next", "Probe")]);
-        let texts_ok = steer.contains("12") && steer.contains("Probe") && !self.t("count_held", &[("count", "1")]).is_empty();
+        let steer = self.t("approval_refused", &[("tool", "a.tool"), ("classes", "network"), ("next", "Probe")]);
+        let texts_ok = steer.contains("a.tool") && steer.contains("Probe") && !self.t("work_fix", &[]).is_empty() && !self.t("count_held", &[("count", "1")]).is_empty();
         check("texts", texts_ok, "the steer sentences fill in their facts".into(), started);
 
         let started = std::time::Instant::now();

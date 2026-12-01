@@ -1,7 +1,7 @@
-//! The gates a finished job passes before it lands: scope, standard, charter, build, walks,
-//! converge. Each answers passed, failed, blocked or not_run and is recorded with what it found:
-//! never a silent pass. Code decides all of them but one (converge, one model question on the
-//! whole diff).
+//! The gates a finished job passes before it lands: standard, charter, build, walks. Each answers
+//! passed, failed, blocked or not_run and is recorded with what it found: never a silent pass.
+//! Code decides all of them: no model judges the builder's work. A model only writes the commit
+//! messages.
 //!
 //! A walk is run by whatever can perform its method. In this version that is the runner for
 //! `command` walks; nothing on the mesh performs `computer`, `mesh` or `journal` walks yet, so
@@ -12,7 +12,7 @@ use crate::service::{Manager, RUNNER_BUILD, RUNNER_CALL};
 use crate::{diff, job, pipeline, policy};
 use cc_protocol::RpcError;
 use cc_protocol::contracts::charter;
-use cc_protocol::contracts::manage::{CommitParams, ConvergeAnswer, ConvergeParams, Evidence, Finding, Gate, RulesAnswer, RulesParams, flow, kinds};
+use cc_protocol::contracts::manage::{CommitParams, Evidence, Finding, Gate, flow, kinds};
 use cc_protocol::contracts::now_ms;
 use cc_protocol::contracts::runner;
 use cc_protocol::contracts::standard;
@@ -44,6 +44,8 @@ pub struct Outcome {
     pub unavailable: Option<(String, RpcError)>,
     /// One line per gate, for the person who is asked to approve.
     pub summary: Vec<String>,
+    /// The builder changed no file: what was asked already holds, and nothing is built or landed.
+    pub unchanged: bool,
 }
 
 /// The task a changed file belongs to: the one whose scope holds it, else the one whose scope
@@ -76,9 +78,7 @@ fn finding(title: String, evidence: &str) -> Finding {
     Finding { title, evidence: evidence.to_owned() }
 }
 
-/// `replanned`: the builder's own tasks when it replanned (empty: the plan's). Converge holds the
-/// diff to the tasks that were built, since the plan was advice.
-pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which, replanned: &[runner::Task]) -> Outcome {
+pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which) -> Outcome {
     let mut outcome = Outcome::default();
     let Ok(package) = manager.package(package_id) else { return outcome };
     let Ok(repo) = manager.repo(&package.repo) else { return outcome };
@@ -91,7 +91,7 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which, replann
         let originals: Vec<cc_protocol::contracts::manage::Point> = points.clone().into_iter().map(|joined| joined.point).collect();
         (points, originals)
     });
-    let (standard_change, _) = job::special(manager, &package);
+    let (standard_change, charter_change) = job::special(manager, &package);
     let last = points.last().map(|joined| joined.point.n).unwrap_or(1);
     macro_rules! wait_for {
         ($method:expr, $error:expr) => {{
@@ -105,10 +105,16 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which, replann
         Err(error) => wait_for!(runner::methods::DIFF, error),
     };
     let files = if whole.files.is_empty() { diff::files(&whole.diff) } else { whole.files.clone() };
+    // No change: the builder found that what was asked already holds (a report from an older
+    // version, a fix already on the branch). There is nothing to build, walk or land.
+    if which == Which::All && files.is_empty() && whole.diff.trim().is_empty() {
+        outcome.unchanged = true;
+        return outcome;
+    }
 
     if which == Which::All {
         // No scope gate: a task's files are the plan's advice, and the builder may go past them.
-        // What may not change is the standard's gate below and the protected files' rule (W5).
+        // What may not change is the standard's files, `AGENTS.md` and the lock (gate below).
 
         // Standard: no standard file changed, unless this is a standard change.
         #[derive(serde::Deserialize)]
@@ -116,7 +122,7 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which, replann
             #[serde(default)]
             paths: Vec<String>,
         }
-        let touched: Vec<String> = if files.is_empty() {
+        let mut touched: Vec<String> = if files.is_empty() {
             Vec::new()
         } else {
             match manager.peer::<Paths>(standard::methods::TOUCHES, json!(standard::DiffParams { member: pipeline::member_of(&repo), paths: files.clone() })).await {
@@ -124,6 +130,12 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which, replann
                 Err(error) => wait_for!(standard::methods::TOUCHES, error),
             }
         };
+        // `AGENTS.md` changes only in a charter change, the lock only in a standard change.
+        for (own, allowed) in [("AGENTS.md", charter_change || standard_change), ("standard.lock", standard_change)] {
+            if !allowed && files.iter().any(|file| file == own) && !touched.iter().any(|file| file == own) {
+                touched.push(own.to_owned());
+            }
+        }
         if touched.is_empty() || standard_change {
             record(manager, package_id, "standard", "passed", Vec::new()).await;
         } else {
@@ -286,42 +298,9 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which, replann
         return outcome;
     }
 
-    // Converge: does the whole diff do the plan, and only the plan?
-    let built: Vec<(u32, String, Vec<String>)> = if replanned.is_empty() {
-        points.iter().map(|joined| (joined.point.n, joined.point.title.clone(), joined.point.rules.clone())).collect()
-    } else {
-        replanned.iter().map(|task| (task.n, task.title.clone(), task.rules.clone())).collect()
-    };
-    let params = ConvergeParams { points: built.clone(), diff: whole.diff.clone() };
-    let answer: ConvergeAnswer = match manager.peer(flow::CONVERGE, json!(params)).await {
-        Ok(answer) => answer,
-        Err(error) => wait_for!(flow::CONVERGE, error),
-    };
-    if answer.extra.is_empty() && answer.missing.is_empty() {
-        record(manager, package_id, "converge", "passed", Vec::new()).await;
-        outcome.summary.push(manager.t("proof_converge", &[]));
-    } else {
-        let mut findings: Vec<Finding> = Vec::new();
-        for (file, why) in &answer.extra {
-            findings.push(finding(manager.t("gate_converge_extra", &[("file", file)]), why));
-            outcome.failed.push((task_for_file(&points, file), manager.t("rework_extra", &[("file", file), ("why", why)])));
-        }
-        for (n, why) in &answer.missing {
-            let title = built.iter().find(|(at, _, _)| at == n).map(|(_, title, _)| title.clone()).unwrap_or_default();
-            findings.push(finding(manager.t("gate_converge_missing", &[("title", &title)]), why));
-            let task = if built.iter().any(|(at, _, _)| at == n) { *n } else { last };
-            outcome.failed.push((task, manager.t("rework_missing", &[("title", &title), ("why", why)])));
-        }
-        record(manager, package_id, "converge", "failed", findings).await;
-    }
-    if !outcome.failed.is_empty() {
-        return outcome;
-    }
-
-    // The messages its commits land with, and the person's rules over the change and them.
+    // The messages its commits land with.
     let rules = rules_of(manager, &repo);
     let members: Vec<(String, String, String)> = manager.store.read(|data| package.requests.iter().filter_map(|id| data.requests.get(id)).map(|rec| (rec.r.id.clone(), rec.r.title.clone(), rec.r.text.clone())).collect());
-    let mut messages: Vec<String> = Vec::new();
     for (id, title, text) in &members {
         let params = CommitParams { title: title.clone(), text: text.clone(), diff: whole.diff.clone(), rules: rules.clone() };
         let message = match manager.peer::<serde_json::Value>(flow::COMMIT, json!(params)).await {
@@ -333,28 +312,6 @@ pub async fn run(manager: &Arc<Manager>, package_id: &str, which: Which, replann
             }
         };
         manager.store.update_request(id, |rec| rec.commit_message = message.clone());
-        messages.push(message);
-    }
-    if rules.trim().is_empty() {
-        return outcome;
-    }
-    let params = RulesParams { rules: rules.clone(), diff: whole.diff.clone(), messages: messages.clone() };
-    let answer: RulesAnswer = match manager.peer(flow::RULES, json!(params)).await {
-        Ok(answer) => answer,
-        Err(error) => wait_for!(flow::RULES, error),
-    };
-    // A "breaks" counts only when its words are really in what was added, or in a message.
-    let quote = answer.quote.trim();
-    let in_diff = !quote.is_empty() && diff::added(&whole.diff).iter().any(|(file, line)| (answer.file.is_empty() || answer.file == "message" || *file == answer.file) && line.contains(quote));
-    let in_message = !quote.is_empty() && messages.iter().any(|message| message.contains(quote));
-    if answer.breaks && (in_diff || in_message) {
-        let evidence = format!("{} — \"{quote}\"", if in_message && !in_diff { "message" } else { answer.file.as_str() });
-        record(manager, package_id, "rules", "failed", vec![finding(manager.t("gate_rules", &[("rule", answer.rule.trim())]), &evidence)]).await;
-        let task = if in_diff && answer.file != "message" { task_for_file(&points, &answer.file) } else { last };
-        outcome.failed.push((task, manager.t("rework_rules", &[("rule", answer.rule.trim()), ("quote", quote), ("file", &answer.file)])));
-    } else {
-        record(manager, package_id, "rules", "passed", Vec::new()).await;
-        outcome.summary.push(manager.t("proof_rules", &[]));
     }
     outcome
 }

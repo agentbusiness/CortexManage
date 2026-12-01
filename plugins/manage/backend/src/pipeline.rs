@@ -103,12 +103,22 @@ pub async fn standard_touches(manager: &Manager, repo: &Repo, paths: &[String]) 
     Ok(manager.peer::<Paths>(standard::methods::TOUCHES, json!(params)).await?.paths)
 }
 
-/// The tier is the stricter of the model's and the floor; urgent only for a fix or a security
-/// change that is not major, unless the person set the switch themselves (a major change is
+/// How the builder works on a request, from the tag the assessment gave it: `fix` (straight to
+/// the failing place), `redesign` (the builder plans it in full) or `change` (the builder plans
+/// as much as the change needs). The manager's model plans none of them. `architecture` is the tag a redesign had before; any other tag is a change.
+pub fn work_of(kind: &str) -> &'static str {
+    match kind {
+        "fix" => "fix",
+        "redesign" | "architecture" => "redesign",
+        _ => "change",
+    }
+}
+
+/// The tier is the stricter of the model's and the floor; urgent only for a fix that is not major, unless the person set the switch themselves (a major change is
 /// never urgent: it asks at once instead).
 pub fn settle_urgent(rec: &mut ReqRec) {
     rec.r.tier = rec.tier_model.max(rec.r.tier_floor);
-    let proposed = rec.urgent_model && matches!(rec.r.kind.as_str(), "fix" | "security");
+    let proposed = rec.urgent_model && rec.r.kind == "fix";
     rec.r.urgent = rec.urgent_person.unwrap_or(proposed) && rec.r.tier != Tier::Major;
 }
 
@@ -337,6 +347,13 @@ async fn assess(manager: &Arc<Manager>, rec: &ReqRec, run: u64) -> bool {
 // ---- plan --------------------------------------------------------------------------------------
 
 async fn plan(manager: &Arc<Manager>, rec: &ReqRec, run: u64) -> bool {
+    // The office model only classifies; the builder's coding model plans every request from the
+    // request's own words and the code (seen: the small model's "modify the logic" task made the
+    // builder change sound code for an error the main branch already filtered out).
+    let work = work_of(&rec.r.kind);
+    if !rec.r.kind.is_empty() {
+        return direct(manager, rec, work, run).await;
+    }
     let id = rec.r.id.as_str();
     let session = rec.r.session_id.clone();
     let Ok(repo) = manager.repo(&rec.r.repo) else { return false };
@@ -406,6 +423,42 @@ async fn plan(manager: &Arc<Manager>, rec: &ReqRec, run: u64) -> bool {
     manager.line(&session, &manager.t("line_planned", &[("count", &count), ("version", &version)])).await;
     manager.changed("request", id, &rec.r.repo);
     true
+}
+
+/// No request gets a plan from the manager's model: one task, the request as it came, with its
+/// tag's instruction. A fix goes straight to the failing place; a change and a redesign are
+/// planned by the builder from the request and the code. Nothing is validated: the task is kept.
+async fn direct(manager: &Arc<Manager>, rec: &ReqRec, work: &str, run: u64) -> bool {
+    let id = rec.r.id.as_str();
+    let session = rec.r.session_id.clone();
+    let line = manager.t(&format!("line_{work}_direct"), &[]);
+    // What went wrong in an earlier try, when the request came back.
+    let known: Vec<String> = [rec.plan_note.trim()].into_iter().filter(|note| !note.is_empty()).map(str::to_owned).collect();
+    let point = Point {
+        n: 1,
+        title: rec.r.title.clone(),
+        brief: manager.t(&format!("brief_{work}"), &[]),
+        known,
+        verdict: "keep".into(),
+        verdict_reason: line.clone(),
+        request: id.to_owned(),
+        ..Point::default()
+    };
+    let version = manager.store.read(|data| data.plans.get(id).map(|plans| plans.len() as u32).unwrap_or(0)) + 1;
+    let plan = Plan { version, goal: rec.r.title.clone(), points: vec![point], note: rec.plan_note.clone(), created_ms: now_ms(), ..Plan::default() };
+    if !manager.is_current(id, run) {
+        return false;
+    }
+    let seq = manager.entry(&session, kinds::PLAN, json!({"plan": plan})).await;
+    manager.store.put_plan(id, PlanRec { plan, entry_seq: seq });
+    manager.store.update_request(id, |rec| {
+        rec.r.parts.clear();
+        rec.plan_note.clear();
+    });
+    manager.store.set_stage(id, stage::PLANNED);
+    manager.line(&session, &line).await;
+    manager.changed("request", id, &rec.r.repo);
+    finish(manager, id, run).await
 }
 
 // ---- validate ----------------------------------------------------------------------------------

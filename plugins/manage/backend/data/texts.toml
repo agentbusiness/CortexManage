@@ -3,22 +3,19 @@
 # ignored). Edit the live copy (<home>/live/plugins/manage/backend/data/texts.toml): it is read on
 # every use.
 
-# ---- steers: fixed sentences to the builder, the fact filled in, ending with the next step ------
-steer_w1 = "The command `{command}` has failed {count} times in the same way. Do not run it again as it is. Read its error, change what it complains about, then run it once. Then continue with: \"{next}\"."
-steer_w2 = "You made the same call {count} times and got the same result each time. It will not change by asking again. Use what you already have, or look somewhere else. Then continue with: \"{next}\"."
-steer_w3 = "You made {calls} calls without changing a file. You know enough to start. Make the first edit now. Then continue with: \"{next}\"."
-steer_not_delivered = "The steer could not be delivered: {why}"
+# ---- to the builder: fixed sentences, ending with the next step --------------------------------
+# How to work, by the request's tag. Each task of the request carries its tag's text as a rule.
+work_fix = "This is a fix: something works wrongly. 1. Go straight to the code that fails: follow the error, its stack or the steps in the request. 2. A report may come from an older version: when the code here already prevents it, change nothing and reply with the lines that show it. 3. Otherwise change the smallest thing that makes it work, at the place it fails; do not redesign or restructure. Find the failing code now."
+work_change = "This is a change: new or different behaviour or look. 1. Read the code the request points at. 2. Plan only as much as the change needs, from the request's words, then build it. 3. When the code already does what is asked, change nothing and reply with the lines that show it. Start by reading what the request names."
+work_redesign = "This is a redesign: how the parts are divided changes. 1. Before you change anything, read the parts the request reaches. 2. Replan with a full plan: the parts, what moves where, in which order, and what proves each step. The manager takes your plan as it is. 3. Then build it task by task. Start by reading the parts the request names."
+brief_fix = "Fix what the request reports, at the place it fails."
+brief_change = "Make the change the request asks for, planned from its words and the code."
+brief_redesign = "Plan the redesign the request asks for, then build it."
 approval_refused = "This job may not use `{tool}` for that ({classes}): the plan does not list it. Do the task with what is in the workspace, without it. Then continue with: \"{next}\"."
 
-# ---- the facts that fire a rule (shown in the Watch pane and given to a restarted task) ---------
-fact_w1 = "The command `{command}` failed {count} times in the same way."
-fact_w2 = "The same call gave the same result {count} times."
-fact_w3 = "{calls} calls without changing a file."
-fact_w5 = "A protected file was changed: {file}."
-fact_w6 = "A charter check failed ({rule}) in {file}: {text}"
+# ---- why the manager stepped in (shown in the Watch pane and given to a restarted task) --------
 fact_w8 = "No beat from the runner for a minute. The job is marked lost; it goes on from its last checkpoint when the runner is back."
 fact_w8_back = "The runner is back."
-fact_drift = "The diff of \"{task}\" does not do what the task says: {reason}"
 fact_approval = "The builder asked to use `{tool}` ({classes}): {question}"
 fact_context = "The builder's context was full."
 fact_error = "The run stopped with an error: {error}"
@@ -30,11 +27,6 @@ fact_sent_back = "You sent it back: {note}"
 restart_note = "An earlier try at this task was stopped. {fact} Do it differently this time."
 note_context = "An earlier try at this task ran out of context. Work in smaller steps and read only what the task needs."
 note_resolve = "The main branch moved and these files are in conflict: {files}. Resolve the conflicts so that both changes hold, and run the task's checks."
-drift_no_diff = "The checkpoint's diff could not be read ({why}), so the task's diff was not checked."
-drift_empty = "The checkpoint has no diff to check."
-drift_not_asked = "The question \"does this diff do what the task says?\" could not be asked ({why}). The checkpoint is not checked."
-drift_no_line = "The answer was yes, but the line it named ({file}:{line}) is not in the diff, so it counts as no."
-drift_no_reason = "The answer was no, without a reason."
 replan_accepted = "The builder's new plan for the rest ({count} tasks) was accepted."
 
 # ---- tier reasons, one plain sentence each -------------------------------------------------------
@@ -49,6 +41,9 @@ line_clarify_points = "The plan has steps I am not sure about. Say which to keep
 line_assessed = "Sorted: {kind}, {tier}. Planning it now."
 line_assessed_urgent = "Sorted: urgent {kind}, {tier}. It goes first. Planning it now."
 line_planned = "Planned: {count} steps. Checking that each is needed."
+line_fix_direct = "A fix: no plan. The builder goes straight to the place it fails."
+line_redesign_direct = "A redesign: the builder plans it itself, in full, before it builds."
+line_change_direct = "A change: the builder plans it from your words and the code, then builds it."
 line_validated = "Ready: {kept} steps kept, {cut} left out."
 line_declined = "Declined: {reason}"
 line_merged = "This is the same as {into} (\"{title}\"). It is counted there as one more report and this one is closed."
@@ -75,6 +70,7 @@ verdict_proven_together = "Kept: another point's walk proves this small change t
 verdict_person_keep = "You decided to keep it. ({reason})"
 verdict_person_cut = "You decided to leave it out. ({reason})"
 declined_nothing = "nothing left to build"
+declined_unchanged = "nothing to change: the builder found that the code already does what was asked; its session shows where"
 declined_unfit = "it does not fit what this app is: {reason}"
 declined_contradiction = "it contradicts {kept}, and you chose that one"
 declined_by_you = "you declined it"
@@ -139,8 +135,6 @@ gate_charter_failed = "The charter's checks did not pass"
 gate_charter_none = "No charter check ran over this change"
 gate_build = "The proving build failed"
 gate_walks_no_build = "No walk was run: there is no build to walk in"
-gate_converge_extra = "{file} was changed, and no point of the plan asks for it"
-gate_converge_missing = "The diff does not do \"{title}\""
 walk_blocked = "nothing on the mesh can perform this walk yet ({method})"
 walk_no_command = "this walk names no command to run"
 walk_none = "The plan names no check in the app."
@@ -148,13 +142,10 @@ rework_standard = "You changed `{file}`, a file of the mesh standard. This job m
 rework_charter = "A charter check failed ({rule}) in `{file}`: {text} Change the code so that it holds."
 rework_build = "The proving build failed. Its output ends:\n{tail}\nFix what it reports."
 rework_walk = "An acceptance walk failed. Doing: {do}. Expected to see: {see}. Seen instead: {seen}"
-rework_extra = "`{file}` was changed although no point of the plan asks for it ({why}). Undo that change."
-rework_missing = "The work does not do \"{title}\" yet: {why}"
 proof_charter = "{count} charter checks passed."
 proof_build = "The proving build passed ({parts})."
 proof_walks = "Checks in the app: {passed} passed, {failed} failed, {blocked} not run."
 proof_walks_blocked = "Checks in the app: {passed} passed, {failed} failed, {blocked} could not be run."
-proof_converge = "The diff does the plan and nothing else."
 
 # ---- the inbox ---------------------------------------------------------------------------------------------
 # ---- notifications ---------------------------------------------------------------------------------
@@ -256,9 +247,6 @@ land_not_ready = "it is not waiting for a release"
 land_not_landed = "the landing did not finish; it is reworked or asks you"
 
 # ---- your rules for commits and releases ------------------------------------------------------
-gate_rules = "Breaks your rule: {rule}"
-rework_rules = "This breaks the rule \"{rule}\": \"{quote}\" in {file}. Change it so the rule holds, then finish the task."
-proof_rules = "Your rules hold for the change and its messages."
 
 # ---- a release that failed is repaired, then released again ------------------------------------
 release_failed_title = "The release of {repo} did not go out"

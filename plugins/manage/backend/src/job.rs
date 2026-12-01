@@ -3,23 +3,21 @@
 //! [`crate::gates`] and below).
 //!
 //! Each running package has one task of its own that takes its messages in order: the runner's
-//! beats, the clock's ticks, a person's decisions. The runner computes the facts; the rules here
-//! are plain code over them. The model is asked one thing only: after a checkpoint, whether the
-//! diff does what the task says. A held replan is the builder's and is taken as it is.
+//! beats, the clock's ticks, a person's decisions.
 //!
-//! The ladder is the same for every rule, per rule and task: steer once, restart once, then a
-//! person. A steer is a fixed sentence of `data/texts.toml` with the fact filled in, ending with
-//! the step to take next. Nothing is steered while the builder waits on an approval: a stray
-//! message there could be read as the answer.
+//! Once a job is on its runner the work is the builder's alone: nothing watches how it works,
+//! steers it or starts it again for how it reads or writes, and no model judges its diff. A held
+//! replan is the builder's and is taken as it is. Only when the run ends is it judged, by code:
+//! done goes to the gates (standard, charter, build, walks); an error or a full context starts
+//! the task again from its last checkpoint; a lost runner is waited for.
 
 use crate::gates::{self, Outcome, Which};
 use crate::inbox::{self, NewAsk};
 use crate::packages::{self, Joined};
 use crate::service::{Manager, RUNNER_CALL, RUNNER_LAND, RUNNER_PREPARE};
 use crate::store::AskRec;
-use crate::{diff, pipeline, policy};
-use cc_protocol::contracts::charter;
-use cc_protocol::contracts::manage::{DriftAnswer, DriftParams, Intervention, Package, Point, Repo, Strip, Tier, WatchBeat, flow, kinds, stage, topics};
+use crate::{pipeline, policy};
+use cc_protocol::contracts::manage::{Intervention, Package, Point, Repo, Strip, Tier, WatchBeat, flow, kinds, stage, topics};
 use cc_protocol::contracts::now_ms;
 use cc_protocol::contracts::runner::{self, Checkpoint, Facts, HeldApproval, HeldReplan, Task};
 use cc_protocol::contracts::standard;
@@ -36,22 +34,15 @@ use tokio::sync::mpsc;
 const APPROVE: &[&str] = &[];
 /// Three missed beats (they come every 20 s).
 const LOST_AFTER_MS: u64 = 60_000;
-/// The same rule does not fire again on the same task sooner than this unless its fact went away
-/// in between: a steer needs a moment to be read.
-const COOLDOWN_MS: u64 = 180_000;
 /// After a restart, an old "done" or "stopped" is not believed for this long unless the job was
 /// seen running in between.
 const SETTLE_MS: u64 = 60_000;
-/// W1, W2, W3: what the builder does, never how long or how much: the same failure, the same
-/// call, reading without writing. No time, token, line or file count stops a job.
-const SAME_FAILURE: u32 = 3;
-const SAME_CALL: u32 = 4;
-const CALLS_WITHOUT_EDIT: u32 = 10;
 /// How often a task is started again because its context was full before a person is asked.
 const CONTEXT_RESTARTS: u32 = 2;
 /// How often a landing is tried again after a rebase before a person is asked.
 const LAND_TRIES: u32 = 3;
-const RULES: [&str; 6] = ["W1", "W2", "W3", "W5", "W6", "W8"];
+/// The one rule left while a job runs: W8, the runner was lost.
+const RULES: [&str; 1] = ["W8"];
 
 pub enum Msg {
     Beat(Box<Facts>),
@@ -320,7 +311,8 @@ async fn start(manager: &Arc<Manager>, id: &str) -> Result<(), Fail> {
         paths
     };
     let charter = pipeline::charter_of(manager, &repo.id).await;
-    // The builder gets tasks, never walks: those stay with the manager.
+    // The builder gets tasks, never walks: those stay with the manager. Each task carries, first
+    // among its rules, how to work on its request's tag (fix, change, redesign).
     let mut tasks: Vec<Task> = Vec::with_capacity(points.len());
     for joined in &points {
         let point = &joined.point;
@@ -330,12 +322,15 @@ async fn start(manager: &Arc<Manager>, id: &str) -> Result<(), Fail> {
                 known.push(rule);
             }
         }
+        let kind = manager.store.read(|data| data.requests.get(&point.request).map(|rec| rec.r.kind.clone()).unwrap_or_default());
+        let mut rules = vec![manager.t(&format!("work_{}", pipeline::work_of(&kind)), &[])];
+        rules.extend(point.rules.iter().cloned());
         tasks.push(Task {
             n: point.n,
             title: point.title.clone(),
             brief: point.brief.clone(),
             known,
-            rules: point.rules.clone(),
+            rules,
             depends_on: point.depends_on.clone(),
             touches: point.touches.clone(),
             checks: point.checks.clone(),
@@ -608,10 +603,8 @@ struct Actor {
     facts: Option<Facts>,
     last_beat_ms: u64,
     lost: bool,
-    /// The rung reached per rule and task: 1 steered, 2 restarted.
+    /// The rung reached per reason and task: 2 restarted.
     rungs: HashMap<(String, u32), u8>,
-    /// When a rule last acted on a task, and whether its fact went away since.
-    acted: HashMap<(String, u32), (u64, bool)>,
     refusals: HashMap<u32, u32>,
     context_restarts: HashMap<u32, u32>,
     seen_checkpoints: Option<usize>,
@@ -649,7 +642,6 @@ impl Actor {
             last_beat_ms: now_ms(),
             lost: false,
             rungs: HashMap::new(),
-            acted: HashMap::new(),
             refusals: HashMap::new(),
             context_restarts: HashMap::new(),
             seen_checkpoints: None,
@@ -1002,33 +994,17 @@ impl Actor {
         self.ask("stuck", "subject_stuck", &detail, &["rerun", "take_over", "decline"], &format!("task:{task}")).await;
     }
 
-    /// One step up the ladder for a rule on a task: steer (when there is a sentence and nothing
-    /// was done yet), restart, then a person.
-    async fn climb(&mut self, rule: &str, task: u32, fact: &str, steer: Option<String>) {
+    /// A run that ended in an error: its task starts again once from the last checkpoint; a
+    /// second time the request is planned again.
+    async fn climb(&mut self, rule: &str, task: u32, fact: &str) {
         let key = (rule.to_owned(), task);
-        let rung = self.rungs.get(&key).copied().unwrap_or(0);
-        self.acted.insert(key.clone(), (now_ms(), false));
-        match (rung, steer) {
-            (0, Some(text)) => {
-                self.rungs.insert(key, 1);
-                let Some(package) = self.package() else { return };
-                let params = runner::SteerParams { job_id: package.job_id.clone(), attempt: package.attempt, text: text.clone() };
-                match self.call::<Value>(runner::methods::STEER, json!(params), RUNNER_CALL).await {
-                    Ok(_) => {
-                        self.intervene(rule, fact, "steer", &text, task).await;
-                        self.digest("steer", task);
-                    }
-                    // Refused (the builder waits on an approval, or went on): written down, not sent again.
-                    Err(error) => self.intervene(rule, fact, "note", &self.m.t("steer_not_delivered", &[("why", &error.message)]), task).await,
-                }
-            }
-            (0, None) | (1, _) => {
-                self.rungs.insert(key, 2);
-                let note = self.m.t("restart_note", &[("fact", fact)]);
-                self.restart(rule, task, fact, &note).await;
-            }
-            _ => self.stop_and_ask(rule, task, fact).await,
+        if self.rungs.get(&key).copied().unwrap_or(0) >= 2 {
+            self.stop_and_ask(rule, task, fact).await;
+            return;
         }
+        self.rungs.insert(key, 2);
+        let note = self.m.t("restart_note", &[("fact", fact)]);
+        self.restart(rule, task, fact, &note).await;
     }
 
     // ---- beats -------------------------------------------------------------------------------
@@ -1091,7 +1067,6 @@ impl Actor {
             }
         }
         match facts.state.as_str() {
-            "running" => self.rules(&facts).await,
             "done" => self.finished().await,
             "failed" | "stopped" | "refused" => self.stopped(&facts).await,
             _ => {}
@@ -1123,147 +1098,16 @@ impl Actor {
         }
     }
 
-    // ---- the watch rules ---------------------------------------------------------------------
+    // ---- checkpoints -------------------------------------------------------------------------
 
-    async fn rules(&mut self, facts: &Facts) {
-        let Some(package) = self.package() else { return };
-        let (standard_change, charter_change) = special(&self.m, &package);
-        let task = facts.task.max(1);
-        let next = self.title(task);
-        // W5: a protected file changed in a job that may not change it. No steer: the checkpoint
-        // is restored by starting the task again, and a second time a person looks.
-        if !standard_change && !charter_change && !facts.protected_changed.is_empty() {
-            let fact = self.m.t("fact_w5", &[("file", &facts.protected_changed.join(", "))]);
-            if self.may_fire("W5", task) {
-                self.climb("W5", task, &fact, None).await;
-            }
-            return;
-        }
-        // A task's files (`touches`) are the plan's advice: a change outside them is no fault.
-        let checks: [(&str, bool, String, String); 3] = [
-            (
-                "W1",
-                facts.same_failure >= SAME_FAILURE,
-                self.m.t("fact_w1", &[("command", &facts.failing_command), ("count", &facts.same_failure.to_string())]),
-                self.m.t("steer_w1", &[("command", &facts.failing_command), ("count", &facts.same_failure.to_string()), ("next", &next)]),
-            ),
-            (
-                "W2",
-                facts.same_call >= SAME_CALL,
-                self.m.t("fact_w2", &[("count", &facts.same_call.to_string())]),
-                self.m.t("steer_w2", &[("count", &facts.same_call.to_string()), ("next", &next)]),
-            ),
-            (
-                "W3",
-                facts.calls_since_edit >= CALLS_WITHOUT_EDIT,
-                self.m.t("fact_w3", &[("calls", &facts.calls_since_edit.to_string())]),
-                self.m.t("steer_w3", &[("calls", &facts.calls_since_edit.to_string()), ("next", &next)]),
-            ),
-        ];
-        for (rule, on, fact, steer) in checks {
-            if !on {
-                if let Some(acted) = self.acted.get_mut(&(rule.to_owned(), task)) {
-                    acted.1 = true;
-                }
-                continue;
-            }
-            if self.may_fire(rule, task) {
-                // One step per beat: the next beat shows what it did.
-                self.climb(rule, task, &fact, Some(steer)).await;
-                return;
-            }
-        }
-    }
-
-    /// Whether a rule may act on a task now: not right after it acted, unless its fact went away
-    /// in between.
-    fn may_fire(&self, rule: &str, task: u32) -> bool {
-        match self.acted.get(&(rule.to_owned(), task)) {
-            Some((at, cleared)) => *cleared || now_ms().saturating_sub(*at) >= COOLDOWN_MS,
-            None => true,
-        }
-    }
-
-    /// A task got its checkpoint: the charter's checks over its diff (W6), then the one question
-    /// "does this diff do what the task says?".
+    /// A task got its checkpoint: it is shown in the thread and the watch's two lines are written
+    /// again. Nothing is judged here: the work is judged by the gates when the run is done.
     async fn checkpoint(&mut self, checkpoint: &Checkpoint) {
         let task = checkpoint.task;
-        let Some(package) = self.package() else { return };
-        let Some(repo) = self.repo(&package) else { return };
-        let Some(point) = self.point(task) else { return };
         let session = self.session(task);
         let shown = json!({"task": task, "files": checkpoint.files, "lines": checkpoint.lines, "commit": checkpoint.commit});
-        // The runner is asked for this checkpoint's own diff. When it answers nothing (the diff
-        // "since the last checkpoint" is empty right after one), the task's part of the whole
-        // diff is taken instead.
-        let mut answer: runner::DiffAnswer =
-            match self.call(runner::methods::DIFF, json!({"job_id": package.job_id, "task": task, "commit": checkpoint.commit}), RUNNER_CALL).await {
-                Ok(answer) => answer,
-                Err(error) => {
-                    self.intervene("drift", &self.m.t("drift_no_diff", &[("why", &error.message)]), "note", "", task).await;
-                    return;
-                }
-            };
-        if answer.diff.trim().is_empty()
-            && let Ok(whole) = self.call::<runner::DiffAnswer>(runner::methods::DIFF, json!({"job_id": package.job_id, "whole": true}), RUNNER_CALL).await
-        {
-            let own = diff::only(&whole.diff, &point.touches);
-            answer = runner::DiffAnswer { files: diff::files(&own), diff: own, truncated: whole.truncated };
-        }
-        if answer.diff.trim().is_empty() {
-            self.m.entry(&session, kinds::WATCH, json!({"checkpoint": shown})).await;
-            self.intervene("drift", &self.m.t("drift_empty", &[]), "note", "", task).await;
-            return;
-        }
-        let (standard_change, _) = special(&self.m, &package);
-        // W6: a law's check fails. A charter that is not there is not a failed check.
-        let check = charter::CheckParams { repo: repo.id.clone(), diff: answer.diff.clone(), files: answer.files.clone(), standard_change };
-        if let Ok(checked) = self.m.peer::<charter::CheckAnswer>(charter::methods::CHECK, json!(check)).await
-            && let Some(finding) = checked.findings.first()
-        {
-            let fact = self.m.t("fact_w6", &[("rule", &finding.rule), ("file", &finding.file), ("text", &finding.text)]);
-            self.m.entry(&session, kinds::WATCH, json!({"checkpoint": shown})).await;
-            self.climb("W6", task, &fact, None).await;
-            return;
-        }
-        let params = DriftParams { title: point.title.clone(), rules: point.rules.clone(), diff: answer.diff.clone() };
-        let drift: DriftAnswer = match self.m.peer(flow::DRIFT, json!(params)).await {
-            Ok(drift) => drift,
-            Err(error) => {
-                // Not asked is not "yes" and not "no": it is written down as not asked.
-                self.m.entry(&session, kinds::WATCH, json!({"checkpoint": shown})).await;
-                self.intervene("drift", &self.m.t("drift_not_asked", &[("why", &error.message)]), "note", "", task).await;
-                return;
-            }
-        };
-        // A yes must show its line; one whose file and line are not in the diff counts as no.
-        let shows = diff::has_line(&answer.diff, &drift.file, drift.line);
-        let yes = drift.does_it && shows;
-        let reason = if drift.does_it && !shows {
-            self.m.t("drift_no_line", &[("file", &drift.file), ("line", &drift.line.to_string())])
-        } else if drift.reason.trim().is_empty() {
-            self.m.t("drift_no_reason", &[])
-        } else {
-            drift.reason.trim().to_owned()
-        };
-        self.m
-            .entry(&session, kinds::WATCH, json!({"checkpoint": shown, "drift": {"task": task, "does_it": yes, "file": drift.file, "line": drift.line, "reason": reason}}))
-            .await;
-        if yes {
-            self.digest("checkpoint", task);
-            return;
-        }
-        // A no is the task's restart rung: started again with the answer as the note, and a
-        // second no waits on a person.
-        let key = ("drift".to_owned(), task);
-        let fact = self.m.t("fact_drift", &[("task", &point.title), ("reason", &reason)]);
-        if self.rungs.get(&key).copied().unwrap_or(0) >= 2 {
-            self.stop_and_ask("drift", task, &fact).await;
-        } else {
-            self.rungs.insert(key, 2);
-            let note = self.m.t("restart_note", &[("fact", &reason)]);
-            self.restart("drift", task, &fact, &note).await;
-        }
+        self.m.entry(&session, kinds::WATCH, json!({"checkpoint": shown})).await;
+        self.digest("checkpoint", task);
     }
 
     /// The builder asks for an approval. What the plan lists is approved; everything else is
@@ -1299,7 +1143,7 @@ impl Actor {
 
     /// CortexCode wants to replan: before task 1 its review of the plan, later what the work
     /// showed. The plan was the small model's advice, so the builder's own plan is taken as it
-    /// is; what it may not touch is still held by W5, and done is still the gates and the walks.
+    /// is; what it may not touch is held by the standard gate, and done is the gates and walks.
     async fn replan(&mut self, facts: &Facts, replan: &HeldReplan) {
         let key = format!("{}|{}|{}", facts.session_id, replan.found, replan.tasks.len());
         if self.replan_seen == key {
@@ -1342,7 +1186,7 @@ impl Actor {
             }
             _ => {
                 let fact = self.m.t("fact_error", &[("error", if facts.error.is_empty() { &facts.state } else { &facts.error })]);
-                self.climb("error", task, &fact, None).await;
+                self.climb("error", task, &fact).await;
             }
         }
     }
@@ -1366,9 +1210,21 @@ impl Actor {
         if self.facts.is_none() {
             self.refresh_quietly().await;
         }
-        let outcome = gates::run(&self.m, &self.id, Which::All, &self.replanned).await;
+        let outcome = gates::run(&self.m, &self.id, Which::All).await;
         self.drop_old_beats();
         self.after_gates(outcome).await;
+    }
+
+    /// The builder finished without changing a file: what was asked already holds. The package
+    /// ends with that said; its worktree goes, and nothing is built or landed. The builder's own
+    /// reply, with what shows it, is in its session.
+    async fn unchanged(&mut self) {
+        let job_id = self.package().map(|package| package.job_id).unwrap_or_default();
+        if let Err(error) = self.call::<Value>(runner::methods::REMOVE, json!({"job_id": job_id}), RUNNER_CALL).await {
+            tracing::warn!(package = %self.id, error = %error.message, "the runner did not remove the worktree");
+        }
+        packages::end(&self.m, &self.id, &self.m.t("declined_unchanged", &[]), "model").await;
+        self.done = true;
     }
 
     /// The runner's facts without acting on them (the gates need the scope's fact).
@@ -1393,6 +1249,10 @@ impl Actor {
             return;
         }
         self.m.settled(&format!("package:{}", self.id));
+        if outcome.unchanged {
+            self.unchanged().await;
+            return;
+        }
         if !outcome.failed.is_empty() {
             self.rework_round(outcome.failed).await;
             return;
@@ -1552,7 +1412,7 @@ impl Actor {
                 self.ask("stuck", "subject_stuck", &detail, &["rerun", "take_over", "decline"], "land").await;
                 return;
             }
-            let outcome = gates::run(&self.m, &self.id, Which::Proof, &self.replanned).await;
+            let outcome = gates::run(&self.m, &self.id, Which::Proof).await;
             self.drop_old_beats();
             if self.pending(&outcome).await {
                 return;
@@ -1616,7 +1476,7 @@ impl Actor {
                     tracing::warn!(package = %self.id, error = %error.message, "the runner did not remove the worktree");
                 }
                 let reason = if note.is_empty() { self.m.t("declined_by_you", &[]) } else { self.m.t("declined_by_you_note", &[("note", note)]) };
-                packages::end(&self.m, &self.id, &reason).await;
+                packages::end(&self.m, &self.id, &reason, "you").await;
                 self.done = true;
             }
             // A question from before only a major change asked one: the work is planned again.
@@ -1658,7 +1518,6 @@ impl Actor {
                     Some(task) => {
                         // A fresh ladder for the task: the person looked and said go on.
                         self.rungs.retain(|(_, of), _| *of != task);
-                        self.acted.retain(|(_, of), _| *of != task);
                         self.refusals.remove(&task);
                         self.context_restarts.remove(&task);
                         set_stage(&self.m, &self.id, stage::BUILDING).await;

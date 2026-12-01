@@ -506,13 +506,13 @@ pub async fn give_back(manager: &Arc<Manager>, id: &str, why: &str) {
     manager.look_now();
 }
 
-/// End a package that will not be built: its requests are declined.
-pub async fn end(manager: &Arc<Manager>, id: &str, reason: &str) {
+/// End a package that will not be built: its requests are declined. `by`: you | model.
+pub async fn end(manager: &Arc<Manager>, id: &str, reason: &str, by: &str) {
     let Ok(package) = manager.package(id) else { return };
     inbox::close_where(manager, "policy", "superseded", |ask| ask.ask.package == package.id);
     manager.store.update_package(id, |package| package.stage = cc_protocol::contracts::manage::ended::DECLINED.into());
     for request in &package.requests {
-        pipeline::decline(manager, request, reason, "you").await;
+        pipeline::decline(manager, request, reason, by).await;
     }
     manager.changed("package", id, &package.repo);
     manager.look_now();

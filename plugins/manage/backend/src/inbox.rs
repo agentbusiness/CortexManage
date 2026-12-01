@@ -227,7 +227,7 @@ async fn act(manager: &Arc<Manager>, rec: &AskRec) {
                         pipeline::again(manager, request, note, true);
                     }
                 }
-                _ => packages::end(manager, &package.id, &reason(manager, note)).await,
+                _ => packages::end(manager, &package.id, &reason(manager, note), "you").await,
             }
         }
         _ => {
@@ -243,7 +243,7 @@ async fn act(manager: &Arc<Manager>, rec: &AskRec) {
                 "take_over" => {
                     manager.store.update_package(&package.id, |package| package.stopped = true);
                 }
-                _ => packages::end(manager, &package.id, &reason(manager, note)).await,
+                _ => packages::end(manager, &package.id, &reason(manager, note), "you").await,
             }
         }
     }

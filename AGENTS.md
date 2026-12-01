@@ -45,16 +45,23 @@ This file is written by hand until the charter plugin prints it (`docs/specs/03-
 2. The manager's model is the shared office Gemma (`office` tag); builders use the Qwen (`coding`).
    Claimed in the background so a person's turn in another app always goes first. Prompts are
    written for the small model: short, one decision per question.
-3. The ladder is steer once, restart once, then a person. A steer is a fixed sentence that ends
-   with the next step.
-4. Walks are the manager's records. They are never sent to a builder and never written into a
+3. Once a job is on its runner the work is CortexCode's: nothing watches how it works, steers it or
+   restarts it for that, and no model judges its diff. When the run ends, code decides: done goes
+   to the gates; an error starts the task once more, then the request is planned again.
+4. The manager's model only classifies a request (its tag, tier, urgency and title); it never
+   plans the code. Every request goes to the builder as one task in the words it came with, and
+   the builder's coding model plans it. The tag says how: `fix` (straight to the failing place),
+   `change` (as much plan as the change needs), `redesign` (a full plan first); `standard` and
+   `charter` as `change`. The tag's instruction is a text in `plugins/manage`'s data. A job that
+   ends with no change ends the request: what was asked already holds.
+5. Walks are the manager's records. They are never sent to a builder and never written into a
    managed repository.
-5. The frame is a small core. New work goes into plugins.
-6. No tests, harnesses or check scripts in this repository; a plugin's `probe` exercises it for
+6. The frame is a small core. New work goes into plugins.
+7. No tests, harnesses or check scripts in this repository; a plugin's `probe` exercises it for
    real, and a change is checked by using the real app.
-7. Releases are built on the computer that does the coding, never on GitHub; versions are three
+8. Releases are built on the computer that does the coding, never on GitHub; versions are three
    numbers, each 0 to 99.
-8. The window uses the theme's controls only: no native select, checkbox or radio; no radius, no
+9. The window uses the theme's controls only: no native select, checkbox or radio; no radius, no
    shadow, no gradient; the tokens of `theme-cortex`.
 
 ## Conventions

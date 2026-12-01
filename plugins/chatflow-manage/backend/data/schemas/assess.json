@@ -8,16 +8,9 @@
     "kind": {
       "enum": [
         "fix",
-        "feature",
-        "design",
-        "flow",
-        "refactor",
-        "performance",
-        "architecture",
+        "change",
+        "redesign",
         "standard",
-        "security",
-        "release",
-        "docs",
         "charter"
       ]
     },
