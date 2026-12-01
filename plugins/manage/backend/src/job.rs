@@ -215,31 +215,14 @@ pub fn dispatch(manager: &Arc<Manager>, id: &str) {
                     }
                     Fail::Ask(text) => {
                         // Nothing a person must decide: it is said in the thread once, and the
-                        // package is looked at again in a while (a runner may be set meanwhile).
-                        manager.store.update_package(&id, |package| package.hold_until_ms = now_ms() + 10 * 60_000);
+                        // package is tried again in a minute, like any other failed start.
+                        manager.store.update_package(&id, |package| package.hold_until_ms = now_ms() + 60_000);
                         manager.unavailable(&key, "runner", &sessions, &RpcError::new(codes::UNAVAILABLE, text)).await;
                     }
                 }
             }
         }
     });
-}
-
-/// `Copy button on command output` -> `copy-button-on-command-output` (at most 40 characters).
-fn slug(title: &str) -> String {
-    let mut out = String::new();
-    for c in title.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('-') && !out.is_empty() {
-            out.push('-');
-        }
-        if out.len() >= 40 {
-            break;
-        }
-    }
-    let out = out.trim_matches('-').to_owned();
-    if out.is_empty() { "change".into() } else { out }
 }
 
 /// The app's id on the runner (its proving home is `~/.cortex-proving/<app>`).
@@ -298,11 +281,15 @@ async fn start(manager: &Arc<Manager>, id: &str) -> Result<(), Fail> {
             #[serde(default)]
             paths: Vec<String>,
         }
-        let answer: Paths = manager
-            .peer(standard::methods::PATHS, json!({"member": pipeline::member_of(&repo)}))
-            .await
-            .map_err(|error| Fail::Wait(standard::methods::PATHS, error))?;
-        let mut paths = answer.paths;
+        // The standard plugin not answering holds nothing up: the job goes with the two files
+        // every repository keeps.
+        let mut paths = match manager.peer::<Paths>(standard::methods::PATHS, json!({"member": pipeline::member_of(&repo)})).await {
+            Ok(answer) => answer.paths,
+            Err(error) => {
+                tracing::info!(package = id, error = %error.message, "the standard's paths are not known; the job starts without them");
+                Vec::new()
+            }
+        };
         for own in ["AGENTS.md", "standard.lock"] {
             if !paths.iter().any(|path| path == own) {
                 paths.push(own.to_owned());
@@ -353,12 +340,12 @@ async fn start(manager: &Arc<Manager>, id: &str) -> Result<(), Fail> {
         Err(error) if away(&error) => return Err(Fail::Wait("runner.get", error)),
         Err(_) => None,
     };
-    let branch = if package.branch.is_empty() { format!("cm/{}-{}", package.id, slug(&first_title)) } else { package.branch.clone() };
     let (project_id, base, attempt) = match known {
         Some(facts) => (facts.project_id, package.base.clone(), facts.attempt.max(package.attempt) + 1),
         None => {
-            let token = crate::release::token_of(manager, &repo).await;
-            let prepare = runner::PrepareParams { job_id: job_id.clone(), repo: repo.id.clone(), url: repo.source.url.clone(), main: repo.source.main.clone(), branch: branch.clone(), base: String::new(), commit_name: repo.source.commit_name.clone(), commit_email: repo.source.commit_email.clone(), token };
+            // The job works in the repository as it is open in CortexCode: no branch of its own,
+            // nothing fetched from or sent to GitHub.
+            let prepare = runner::PrepareParams { job_id: job_id.clone(), repo: repo.id.clone(), url: repo.source.url.clone(), main: repo.source.main.clone(), branch: String::new(), base: String::new(), commit_name: repo.source.commit_name.clone(), commit_email: repo.source.commit_email.clone(), token: String::new() };
             let prepared: runner::Prepared = manager.runner(&node, runner::methods::PREPARE, json!(prepare), RUNNER_PREPARE).await.map_err(on_runner)?;
             (prepared.project_id, prepared.base, 1)
         }
@@ -385,7 +372,6 @@ async fn start(manager: &Arc<Manager>, id: &str) -> Result<(), Fail> {
     let Some(updated) = manager.store.update_package(id, |package| {
         package.job_id = job_id.clone();
         package.attempt = attempt;
-        package.branch = branch.clone();
         package.base = base.clone();
         package.session_id = started.session_id.clone();
         package.stage = stage::BUILDING.into();
@@ -1272,30 +1258,8 @@ impl Actor {
                 self.m.note(&session, &line).await;
             }
         }
-        if let Some(repo) = self.repo(&package)
-            && ships(&repo)
-            && !self.for_train
-        {
-            self.wait_for_train().await;
-            return;
-        }
+        // The work is in the folder already: it is landed at once, never held for a release.
         self.land().await;
-    }
-
-    /// Main ships in this repository: the package waits, proven, on its branch, and the release
-    /// lands it with everything else that is ready.
-    async fn wait_for_train(&mut self) {
-        self.phase = Phase::Ready;
-        set_stage(&self.m, &self.id, stage::READY).await;
-        let Some(package) = self.package() else { return };
-        let why = self.m.t("why_ready", &[]);
-        for request in &package.requests {
-            if let Ok(rec) = self.m.request(request) {
-                crate::ledger::note(&self.m, &rec, "ready", &why, "rule", "");
-            }
-        }
-        tell_train(&self.m, &self.id).await;
-        self.m.look_now();
     }
 
     /// The train lands it now. The commit that landed, or why not (it then goes on as a landing
@@ -1342,15 +1306,14 @@ impl Actor {
         }
     }
 
-    /// Land the package: the runner fetches, rebases, squashes per request, fast-forwards the
-    /// main branch and pushes. A rebase means building and walking again before landing again.
+    /// Land the package: the runner takes the folder's commits as they are; nothing is fetched,
+    /// rebased or pushed.
     async fn land(&mut self) {
         self.phase = Phase::Proving;
         let mut tries = 0;
         let mut rebased_ok = false;
         loop {
             let Some(package) = self.package() else { return };
-            let Some(repo) = self.repo(&package) else { return };
             // Each request lands with the message written for it when its checks passed (the
             // title when none could be written).
             let requests: Vec<(String, String)> = self.m.store.read(|data| {
@@ -1361,9 +1324,9 @@ impl Actor {
                     .map(|rec| (rec.r.id.clone(), if rec.commit_message.trim().is_empty() { rec.r.title.clone() } else { rec.commit_message.trim().to_owned() }))
                     .collect()
             });
-            // A repository whose changes reach main by pull request gets one, as its profile says.
-            let changes = if repo.source.changes == "none" && matches!(repo.delivery.reach_main.as_str(), "pr" | "pr-review") { "github-pr".to_owned() } else { repo.source.changes.clone() };
-            let token = crate::release::token_of(&self.m, &repo).await;
+            // Nothing goes to GitHub: no pull request, no token. The commits are in the folder.
+            let changes = "none".to_owned();
+            let token = String::new();
             // `rebased_ok` is what the runner contract's text asks for on the second call; its
             // `LandParams` has no such field, so it is sent beside the ones it has.
             let mut params = json!(runner::LandParams { job_id: package.job_id.clone(), attempt: package.attempt, requests, changes, token });

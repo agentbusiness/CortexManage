@@ -655,7 +655,6 @@ pub fn tick(manager: &Arc<Manager>) {
             .values()
             .filter(|package| managed(package))
             .filter(|package| package.stage == stage::HELD && !package.stopped && package.hold_until_ms != 0 && package.hold_until_ms <= now)
-            .filter(|package| data.asks_of(package).is_empty())
             .collect();
         due.sort_by_key(|package| (!package.urgent, package.held_since_ms));
         let start: Vec<String> = due.iter().map(|package| package.id.clone()).collect();
