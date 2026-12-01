@@ -465,11 +465,11 @@ impl Manager {
 
     /// A computer to build a repository on, as (mesh node, name). The one set for the repository;
     /// with none set, any CortexCode of the mesh: a reachable member whose card says its app is
-    /// CortexCode and that answers `runner.list`, one that holds the repository first, then this
-    /// computer's, then by node. `free`:
-    /// one with no job running (a job is about to start); otherwise any that answers (a read).
+    /// CortexCode and that answers `runner.list`; the one with the fewest jobs running first, then
+    /// one that holds the repository, then this computer's, then by node. A CortexCode is never
+    /// busy: it takes every job it is given and runs them as its resources allow.
     /// When none answers and none runs here, the CortexCode on this computer is started.
-    pub async fn pick_runner(&self, repo: &Repo, free: bool) -> Result<(String, String), RpcError> {
+    pub async fn pick_runner(&self, repo: &Repo) -> Result<(String, String), RpcError> {
         if !repo.runner.is_empty() {
             return Ok((repo.runner.clone(), repo.runner_name.clone()));
         }
@@ -495,27 +495,21 @@ impl Manager {
         }
         // This computer's first, then a fixed order.
         found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        // A free one that already holds the repository first, else the first free one.
-        let (mut answered, mut here) = (0, 0);
-        let mut first: Option<(String, String)> = None;
+        let (mut best, mut here): (Option<((usize, bool), String, String)>, usize) = (None, 0);
         for (local, node, name) in &found {
             here += usize::from(*local);
             self.links.ensure(self.ctx()?, node);
             let Ok(list) = self.runner::<Jobs>(node, runner::methods::LIST, json!({}), Duration::from_secs(10)).await else { continue };
-            answered += 1;
-            if !free || !list.jobs.iter().any(|job| job.state == "running") {
+            let running = list.jobs.iter().filter(|job| job.state == "running").count();
+            let holds = list.repos.iter().any(|url| url.trim() == repo.source.url.trim());
+            let key = (running, !holds);
+            if best.as_ref().is_none_or(|(best_key, _, _)| key < *best_key) {
                 let name = if *local { self.t("runner_here", &[]) } else { name.clone() };
-                if list.repos.iter().any(|url| url.trim() == repo.source.url.trim()) {
-                    return Ok((node.clone(), name));
-                }
-                first.get_or_insert((node.clone(), name));
+                best = Some((key, node.clone(), name));
             }
         }
-        if let Some(first) = first {
-            return Ok(first);
-        }
-        if answered > 0 {
-            return Err(RpcError::new(codes::UNAVAILABLE, self.t("runner_all_busy", &[])));
+        if let Some((_, node, name)) = best {
+            return Ok((node, name));
         }
         if here > 0 {
             // CortexCode runs here but does not answer as a runner: it has no runner part yet.
@@ -543,7 +537,7 @@ impl Manager {
         });
         match last {
             Some(node) => Ok(node),
-            None => Ok(self.pick_runner(repo, false).await?.0),
+            None => Ok(self.pick_runner(repo).await?.0),
         }
     }
 
@@ -1223,7 +1217,7 @@ impl Manager {
         let repo = self.repo(params.get("repo").and_then(Value::as_str).unwrap_or_default())?.repo;
         if repo.runner.is_empty() {
             // Any free CortexCode: whether one answers now, and why not when none does.
-            return Ok(match self.pick_runner(&repo, false).await {
+            return Ok(match self.pick_runner(&repo).await {
                 Ok(_) => json!({"reachable": true, "node": "", "name": self.t("runner_any", &[]), "jobs": []}),
                 Err(error) => json!({"reachable": false, "node": "", "name": self.t("runner_any", &[]), "jobs": [], "error": error.message}),
             });

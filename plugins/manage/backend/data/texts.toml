@@ -104,7 +104,6 @@ unbundle_late = "This is already being built; it can be split only while it wait
 runner_here = "this computer"
 runner_any = "any free CortexCode"
 runner_starting = "CortexCode is starting on this computer; the job starts when it is up"
-runner_all_busy = "every CortexCode is busy with another job; this one starts when one is free"
 runner_no_part = "the CortexCode on this computer cannot build yet: it has no runner part. Update CortexCode, then run this again"
 runner_not_installed = "CortexCode is not on this computer. Install it (npx cortexcode), or choose another computer with the repository's Settings button on the board"
 no_runner = "this repository has no runner yet; set one with its Settings button on the board"

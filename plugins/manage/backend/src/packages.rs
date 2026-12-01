@@ -633,9 +633,9 @@ pub fn retime(manager: &Arc<Manager>) {
     manager.changed("inbox", "", "");
 }
 
-/// The clock's look at the holds: per repository, when the Hold switch is off and nothing of the
-/// repository is building, the package whose hold ended starts (an urgent one first, then the
-/// one held longest).
+/// The clock's look at the holds: when the Hold switch is off, every package whose hold ended
+/// starts (urgent ones first, then the ones held longest). Nothing waits for other work: the
+/// CortexCode takes every job and runs them as its resources allow.
 pub fn tick(manager: &Arc<Manager>) {
     let now = now_ms();
     let (start, stranded): (Vec<String>, Vec<String>) = manager.store.read(|data| {
@@ -649,22 +649,16 @@ pub fn tick(manager: &Arc<Manager>) {
         if data.hold {
             return (Vec::new(), stranded);
         }
-        let mut start = Vec::new();
-        for repo in data.repos.values().filter(|rec| rec.repo.managed) {
-            let of_repo: Vec<&Package> = data.packages.values().filter(|package| package.repo == repo.repo.id).collect();
-            if of_repo.iter().any(|package| matches!(package.stage.as_str(), stage::BUILDING | stage::PROVING)) {
-                continue;
-            }
-            let mut due: Vec<&&Package> = of_repo
-                .iter()
-                .filter(|package| package.stage == stage::HELD && !package.stopped && package.hold_until_ms != 0 && package.hold_until_ms <= now)
-                .filter(|package| data.asks_of(package).is_empty())
-                .collect();
-            due.sort_by_key(|package| (!package.urgent, package.held_since_ms));
-            if let Some(first) = due.first() {
-                start.push(first.id.clone());
-            }
-        }
+        let managed = |package: &Package| data.repos.get(&package.repo).is_some_and(|rec| rec.repo.managed);
+        let mut due: Vec<&Package> = data
+            .packages
+            .values()
+            .filter(|package| managed(package))
+            .filter(|package| package.stage == stage::HELD && !package.stopped && package.hold_until_ms != 0 && package.hold_until_ms <= now)
+            .filter(|package| data.asks_of(package).is_empty())
+            .collect();
+        due.sort_by_key(|package| (!package.urgent, package.held_since_ms));
+        let start: Vec<String> = due.iter().map(|package| package.id.clone()).collect();
         (start, stranded)
     });
     for id in stranded {
@@ -675,8 +669,8 @@ pub fn tick(manager: &Arc<Manager>) {
         }
     }
     for id in start {
-        // Marked as building here, in the same step that chose it, so nothing else of the
-        // repository starts beside it.
+        // Marked as building here, in the same step that chose it, so the next tick does not
+        // start it twice.
         manager.store.update_package(&id, |package| package.stage = stage::BUILDING.into());
         job::dispatch(manager, &id);
     }

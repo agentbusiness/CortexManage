@@ -259,11 +259,11 @@ async fn start(manager: &Arc<Manager>, id: &str) -> Result<(), Fail> {
     let package = manager.package(id).map_err(|error| Fail::Ask(error.message))?;
     let repo = manager.repo(&package.repo).map_err(|error| Fail::Ask(error.message))?.repo;
     // The computer it builds on: the one it already has (a restart goes on where its worktree
-    // is), the repository's, or any free CortexCode. None free, or one just started: wait.
+    // is), the repository's, or the CortexCode with the fewest jobs. None answers yet: wait.
     let node = if !package.runner.is_empty() {
         package.runner.clone()
     } else {
-        let (node, name) = match manager.pick_runner(&repo, true).await {
+        let (node, name) = match manager.pick_runner(&repo).await {
             Ok(picked) => picked,
             Err(error) if error.code == codes::UNAVAILABLE => return Err(Fail::Wait("runner.start", error)),
             Err(error) => return Err(Fail::Ask(error.message)),
