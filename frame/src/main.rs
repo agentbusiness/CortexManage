@@ -198,6 +198,8 @@ async fn serve(cli: Cli, config: Config, home: Home) -> Result<(), String> {
     if let Some(packages) = config.packages.as_deref() {
         units::retire_unbundled(&home.plugins(), packages);
     }
+    // A plugin the official releases dropped (marked by `frame.plugins.retire`) goes the same way.
+    units::retire_marked(&home.plugins());
     let units = units::Units::load(&home.plugins(), &home.state(), config.overrides.clone(), machine.memory_bytes).map_err(|e| format!("plugins: {e}"))?;
     units::mark_bundled(&home.plugins(), &bundled);
     let token = home::random_token(32).map_err(|e| format!("token: {e}"))?;

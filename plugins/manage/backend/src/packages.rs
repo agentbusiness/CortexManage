@@ -1,13 +1,13 @@
 //! Packages and the hold (docs/specs/02-HOLD-PACKAGES-RELEASE.md §1-3). Every validated request
 //! goes into a package: a new one, or a held one of the same repository it belongs with. A package
-//! waits out its hold (a clock for safe and minor, a yes for major, nothing for urgent), then
+//! waits out its hold (a clock per tier, nothing for urgent), then
 //! builds, one package per repository at a time.
 
 use crate::inbox::{self, NewAsk};
 use crate::service::Manager;
 use crate::store::{Data, ReqRec};
 use crate::{job, pipeline, policy};
-use cc_protocol::contracts::manage::{MatchAnswer, MatchParams, Package, PackageEditParams, Point, SameAnswer, SameCandidate, SameParams, Tier, flow, kinds, stage};
+use cc_protocol::contracts::manage::{MatchAnswer, MatchParams, Package, PackageEditParams, Point, SameAnswer, SameCandidate, SameParams, flow, kinds, stage};
 use cc_protocol::contracts::now_ms;
 use cc_protocol::{RpcError, codes};
 use serde_json::json;
@@ -77,40 +77,11 @@ async fn package_entry(manager: &Manager, package: &Package, text: &str) {
 fn hold_line(manager: &Manager, package: &Package) -> String {
     if package.urgent {
         manager.t("pkg_urgent", &[("package", &package.id)])
-    } else if package.hold_until_ms == 0 {
-        manager.t("pkg_held_major", &[("package", &package.id)])
     } else {
         let minutes = package.hold_until_ms.saturating_sub(now_ms()) / 60_000;
         let time = if minutes >= 120 { manager.t("time_hours", &[("count", &(minutes / 60).to_string())]) } else { manager.t("time_minutes", &[("count", &minutes.to_string())]) };
         manager.t("pkg_held", &[("package", &package.id), ("tier", package.tier.as_str()), ("time", &time)])
     }
-}
-
-/// A major package's hold ends by a yes: ask for it (and withdraw an older ask about the package
-/// as it was).
-async fn ask_plan(manager: &Arc<Manager>, package: &Package) {
-    inbox::close_where(manager, "policy", "superseded", |ask| ask.ask.kind == "approve_plan" && ask.ask.package == package.id);
-    let (title, points) = manager.store.read(|data| {
-        let title = package.requests.first().and_then(|id| data.requests.get(id)).map(|rec| rec.r.title.clone()).unwrap_or_default();
-        (title, joined(data, package).len())
-    });
-    let detail = manager.t("detail_approve_plan", &[("requests", &package.requests.join(", ")), ("points", &points.to_string())]);
-    inbox::raise(
-        manager,
-        NewAsk {
-            kind: "approve_plan".into(),
-            repo: package.repo.clone(),
-            package: package.id.clone(),
-            request: package.requests.first().cloned().unwrap_or_default(),
-            subject: manager.t("subject_approve_plan", &[("title", &title)]),
-            title,
-            detail,
-            actions: inbox::actions(&["approve", "send_back", "decline"]),
-            attempt: package.attempt,
-            ..NewAsk::default()
-        },
-    )
-    .await;
 }
 
 /// Put a validated request into a package.
@@ -231,9 +202,6 @@ async fn create(manager: &Arc<Manager>, id: &str) -> Option<String> {
     let line = hold_line(manager, &package);
     package_entry(manager, &package, &line).await;
     manager.line(&rec.r.session_id, &line).await;
-    if package.tier == Tier::Major && !package.urgent {
-        ask_plan(manager, &package).await;
-    }
     manager.changed("package", &package.id, &package.repo);
     manager.changed("request", id, &package.repo);
     manager.changed("inbox", "", &package.repo);
@@ -241,15 +209,17 @@ async fn create(manager: &Arc<Manager>, id: &str) -> Option<String> {
     Some(package.id)
 }
 
-/// A request joins a held package: the strictest tier counts, and the clock starts again at that
-/// tier's time, never past the longest hold since the package was first held.
+/// A request joins a held package: the strictest tier counts, and a stricter tier's wait is
+/// counted from when the package was first held.
 async fn join(manager: &Arc<Manager>, package_id: &str, id: &str, why: &str) {
     let Ok(rec) = manager.request(id) else { return };
     let now = now_ms();
+    let policy = manager.store.read(|data| data.repos.get(&rec.r.repo).map(|repo| repo.repo.policy.clone()).unwrap_or_default());
     let Some(package) = manager.store.update_package(package_id, |package| {
         if !package.requests.iter().any(|member| member == id) {
             package.requests.push(id.to_owned());
         }
+        let before = package.tier;
         package.tier = package.tier.max(rec.r.tier);
         for part in &rec.r.parts {
             if !package.parts.contains(part) {
@@ -259,8 +229,8 @@ async fn join(manager: &Arc<Manager>, package_id: &str, id: &str, why: &str) {
         // Joining does not restart the wait: the package starts when it would have.
         if rec.start_wish == "now" {
             package.hold_until_ms = now;
-        } else if package.tier == Tier::Major {
-            package.hold_until_ms = 0;
+        } else if package.tier != before && !package.urgent {
+            package.hold_until_ms = package.hold_until_ms.max(policy::hold_until(&policy, package.tier, false, package.held_since_ms));
         }
         if rec.start_wish == "wait" {
             package.stopped = true;
@@ -276,9 +246,6 @@ async fn join(manager: &Arc<Manager>, package_id: &str, id: &str, why: &str) {
     let line = format!("{} {}", manager.t("pkg_joined", &[("request", id), ("package", &package.id), ("why", why)]), hold_line(manager, &package));
     package_entry(manager, &package, &line).await;
     manager.line(&rec.r.session_id, &line).await;
-    if package.tier == Tier::Major {
-        ask_plan(manager, &package).await;
-    }
     manager.changed("package", &package.id, &package.repo);
     manager.changed("request", id, &package.repo);
     manager.changed("inbox", "", &package.repo);
@@ -505,18 +472,15 @@ pub fn take_out(manager: &Manager, id: &str) -> bool {
             parts.dedup();
             (tier, parts, data.repos.get(&package.repo).map(|rec| rec.repo.policy.clone()).unwrap_or_default())
         });
-        let now = now_ms();
         manager.store.update_package(&package.id, |package| {
             package.requests = left.clone();
             package.parts = parts.clone();
-            // A package that is no longer major gets a clock; one that still is asks again below.
-            if package.tier == Tier::Major && tier != Tier::Major {
-                package.hold_until_ms = policy::hold_until(&policy, tier, false, now);
+            // A package of a lower tier now waits no longer than that tier's time.
+            if tier < package.tier && !package.urgent {
+                package.hold_until_ms = package.hold_until_ms.min(policy::hold_until(&policy, tier, false, package.held_since_ms));
             }
             package.tier = tier;
         });
-        // What was asked about the package as it was is no longer the question.
-        inbox::close_where(manager, "policy", "superseded", |ask| ask.ask.package == package.id && (ask.ask.kind == "approve_plan" && tier != Tier::Major));
     }
     manager.changed("package", &package.id, &package.repo);
     true
@@ -620,6 +584,30 @@ pub async fn edit(manager: &Arc<Manager>, params: &PackageEditParams) -> Result<
     manager.changed("package", &package.id, &package.repo);
     manager.changed("inbox", "", &package.repo);
     Ok(())
+}
+
+/// The holds as the policy has them now, once after the records are read: a waiting package
+/// starts no later than its tier's time from when it was first held (a major one too, which
+/// once waited for a yes), and the yes it waited for is no longer asked.
+pub fn retime(manager: &Arc<Manager>) {
+    inbox::close_where(manager, "policy", "superseded", |ask| ask.ask.kind == "approve_plan");
+    let due: Vec<(String, u64)> = manager.store.read(|data| {
+        data.packages
+            .values()
+            .filter(|package| package.stage == stage::HELD && !package.urgent)
+            .filter_map(|package| {
+                let policy = data.repos.get(&package.repo).map(|repo| repo.repo.policy.clone()).unwrap_or_default();
+                let until = policy::hold_until(&policy, package.tier, false, package.held_since_ms);
+                (package.hold_until_ms == 0 || package.hold_until_ms > until).then(|| (package.id.clone(), until))
+            })
+            .collect()
+    });
+    for (id, until) in due {
+        if let Some(package) = manager.store.update_package(&id, |package| package.hold_until_ms = until) {
+            manager.changed("package", &package.id, &package.repo);
+        }
+    }
+    manager.changed("inbox", "", "");
 }
 
 /// The clock's look at the holds: per repository, when the Hold switch is off and nothing of the

@@ -244,6 +244,7 @@ fn repo_props(rec: &RepoRec) -> Map<String, Value> {
         ("request_seq", json!(rec.request_seq)),
         ("hold_safe_min", json!(policy.hold_safe_min)),
         ("hold_minor_min", json!(policy.hold_minor_min)),
+        ("hold_major_min", json!(policy.hold_major_min)),
         ("hold_max_min", json!(policy.hold_max_min)),
         ("soak_safe_min", json!(policy.soak_safe_min)),
         ("soak_minor_min", json!(policy.soak_minor_min)),
@@ -265,9 +266,14 @@ fn repo_props(rec: &RepoRec) -> Map<String, Value> {
 fn repo_from(p: &Map<String, Value>) -> RepoRec {
     let default = Policy::default();
     let small = |name: &str, default: u32| graph::number(p, name).map(|n| n as u32).unwrap_or(default);
+    // A record saved before a major change had a clock carries the old waits (minor 12 hours):
+    // it takes today's.
+    let timed = graph::number(p, "hold_major_min").is_some();
+    let hold = |name: &str, default: u32| if timed { small(name, default) } else { default };
     let policy = Policy {
-        hold_safe_min: small("hold_safe_min", default.hold_safe_min),
-        hold_minor_min: small("hold_minor_min", default.hold_minor_min),
+        hold_safe_min: hold("hold_safe_min", default.hold_safe_min),
+        hold_minor_min: hold("hold_minor_min", default.hold_minor_min),
+        hold_major_min: hold("hold_major_min", default.hold_major_min),
         hold_max_min: small("hold_max_min", default.hold_max_min),
         soak_safe_min: small("soak_safe_min", default.soak_safe_min),
         soak_minor_min: small("soak_minor_min", default.soak_minor_min),

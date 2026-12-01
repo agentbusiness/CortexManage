@@ -16,6 +16,7 @@ import './repo.css';
 const NUMBERS = [
   ['hold_safe_min', 'How long a safe change waits'],
   ['hold_minor_min', 'How long a minor change waits'],
+  ['hold_major_min', 'How long a major change waits'],
   ['hold_max_min', 'The longest wait'],
   ['soak_safe_min', 'How long a safe change runs in your apps'],
   ['soak_minor_min', 'How long a minor change runs in your apps'],
@@ -477,7 +478,7 @@ function RepoSettings({ repo, saved }: { repo: Repo; saved: () => void }) {
         <span className="ap">Waits</span>
         <Hours value={draft.numbers.hold_safe_min} label="A safe change waits" onChange={(value) => setNumber('hold_safe_min', value)} />
         <Hours value={draft.numbers.hold_minor_min} label="A minor change waits" onChange={(value) => setNumber('hold_minor_min', value)} />
-        <span className="cm-pol-note">until your yes</span>
+        <Hours value={draft.numbers.hold_major_min} label="A major change waits" onChange={(value) => setNumber('hold_major_min', value)} />
       </div>
 
       <span className="ap cm-set-h">How it ships</span>

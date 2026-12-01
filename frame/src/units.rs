@@ -1607,6 +1607,78 @@ pub fn bundled(packages: Option<&Path>) -> cc_protocol::contracts::frame::Bundle
 /// plugins, so nothing runs or lists them, and not deleted.
 const RETIRED: &str = ".retired";
 
+/// The mark of a plugin set to retire at the next start (`<root>/<id>/.retire`): the official
+/// releases and the app no longer carry it ([`retire`]).
+const RETIRE: &str = ".retire";
+
+/// Whether `id` is set to retire at the next start.
+pub fn retiring(root: &Path, id: &str) -> bool {
+    root.join(id).join(RETIRE).exists()
+}
+
+/// `frame.plugins.retire`: each named plugin this home once took from the app (it has a `.bundled`
+/// record) and the app does not carry now is disabled and marked; [`retire_marked`] moves its
+/// folder out at the next start. The caller (the updater) names the plugins the official releases
+/// no longer carry; one that does not qualify is left as it is.
+pub async fn retire(frame: &Arc<Frame>, plugins: &[String]) -> cc_protocol::contracts::frame::RetireResult {
+    let carried: BTreeSet<String> = bundled(frame.config.packages.as_deref()).packages.into_iter().map(|package| package.id).collect();
+    let root = frame.units.root.clone();
+    let mut retired = Vec::new();
+    for id in plugins {
+        if !cc_protocol::contracts::frame::package::valid_id(id) || carried.contains(id) || retiring(&root, id) {
+            continue;
+        }
+        if frame.units.get(id).is_none() || !root.join(id).join(BUNDLED).exists() {
+            continue;
+        }
+        // Marked first, so it is out of the list when its stop is announced.
+        if let Err(error) = write_record(&root.join(id), RETIRE, Some("")) {
+            tracing::warn!(plugin = %id, %error, "cannot mark a plugin the releases dropped");
+            continue;
+        }
+        if let Err(error) = set_enabled(frame, id, false).await {
+            tracing::warn!(plugin = %id, error = %error.message, "cannot stop a plugin the releases dropped; it retires at the next start");
+        }
+        tracing::info!(plugin = %id, "the app and its releases no longer carry this plugin; it retires at the next start");
+        retired.push(id.clone());
+    }
+    cc_protocol::contracts::frame::RetireResult { retired }
+}
+
+/// Move each plugin marked by [`retire`] to `.retired/`. Runs at start, before the plugins load.
+pub fn retire_marked(root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let marked: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|id| !id.starts_with('.') && retiring(root, id))
+        .collect();
+    marked.into_iter().filter(|id| move_to_retired(root, id)).collect()
+}
+
+/// Move `<root>/<id>` to `<root>/.retired/<id>@<version>`; false when it could not be moved.
+fn move_to_retired(root: &Path, id: &str) -> bool {
+    let dir = root.join(id);
+    let version = std::fs::read_to_string(dir.join(CURRENT)).map(|text| text.trim().to_owned()).unwrap_or_default();
+    let target = root.join(RETIRED).join(format!("{id}@{version}"));
+    // A copy of this version retired before is kept; this one goes beside it.
+    let moved = if target.exists() {
+        std::fs::rename(&dir, root.join(RETIRED).join(format!("{id}@{version}.{}", cc_protocol::contracts::now_ms())))
+    } else {
+        std::fs::create_dir_all(root.join(RETIRED)).and_then(|()| std::fs::rename(&dir, &target))
+    };
+    match moved {
+        Ok(()) => {
+            tracing::info!(plugin = %id, %version, "the app no longer carries this plugin; it is retired");
+            true
+        }
+        Err(error) => {
+            tracing::warn!(plugin = %id, %error, "cannot retire a plugin the app no longer carries");
+            false
+        }
+    }
+}
+
 /// Retire each plugin this home once took from the app (it has a `.bundled` record) whose package
 /// the app no longer carries: the app dropped it for another (a model engine replaced by another
 /// one), so it neither serves beside its replacement nor stays listed as a plugin of its own. Its
@@ -1629,20 +1701,8 @@ pub fn retire_unbundled(root: &Path, packages: &Path) -> Vec<String> {
         if id.starts_with('.') || !dir.join(BUNDLED).exists() || carried.contains(&id) {
             continue;
         }
-        let version = std::fs::read_to_string(dir.join(CURRENT)).map(|text| text.trim().to_owned()).unwrap_or_default();
-        let target = root.join(RETIRED).join(format!("{id}@{version}"));
-        // A copy of this version retired before is kept; this one goes beside it.
-        let moved = if target.exists() {
-            std::fs::rename(&dir, root.join(RETIRED).join(format!("{id}@{version}.{}", cc_protocol::contracts::now_ms())))
-        } else {
-            std::fs::create_dir_all(root.join(RETIRED)).and_then(|()| std::fs::rename(&dir, &target))
-        };
-        match moved {
-            Ok(()) => {
-                tracing::info!(plugin = %id, %version, "the app no longer carries this plugin; it is retired");
-                retired.push(id);
-            }
-            Err(error) => tracing::warn!(plugin = %id, %error, "cannot retire a plugin the app no longer carries"),
+        if move_to_retired(root, &id) {
+            retired.push(id);
         }
     }
     retired

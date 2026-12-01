@@ -13,7 +13,7 @@ function NeedsYou() {
   if (waiting === 0) return null;
   return (
     <span className="cm-band" data-build={__CORTEX_BUILD__} data-waiting={waiting}>
-      <button type="button" className="detent" aria-pressed title="A major change waits for your yes" onClick={() => setShared(LAYOUT_BOARD, true)}>
+      <button type="button" className="detent" aria-pressed title="Something waits for your answer" onClick={() => setShared(LAYOUT_BOARD, true)}>
         Needs you <span className="k">{waiting}</span>
       </button>
     </span>

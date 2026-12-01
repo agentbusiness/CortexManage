@@ -88,6 +88,11 @@ pub mod methods {
     /// at start): what a reset falls back to when no official release is reachable.
     /// `{}` -> [`super::BundledResult`].
     pub const PLUGINS_BUNDLED: &str = "frame.plugins.bundled";
+    /// Retire plugins this home once took from the app (`<plugins>/<id>/.bundled`) that neither the
+    /// app nor the official releases carry any longer: each is disabled now and its folder moves to
+    /// `<plugins>/.retired/` at the next start; meanwhile it is no longer listed. A plugin that does
+    /// not qualify is left as it is. [`super::RetireParams`] -> [`super::RetireResult`].
+    pub const PLUGINS_RETIRE: &str = "frame.plugins.retire";
     /// Serve a category with another of its installed plugins: the serving plugin is drained and
     /// stopped (its idle state handed over), the chosen one started in the same slot, and the UI
     /// packages follow. On failure the previous plugin is restored. The choice persists.
@@ -646,6 +651,18 @@ pub struct BundledResult {
     #[serde(default)]
     pub dir: String,
     pub packages: Vec<BundledPackage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct RetireParams {
+    /// Plugin ids the official releases no longer carry.
+    pub plugins: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct RetireResult {
+    /// The plugins retired by this call (the others did not qualify or were retired before).
+    pub retired: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

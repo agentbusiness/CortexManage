@@ -313,6 +313,7 @@ impl Manager {
             // `send` changes nothing while nobody listens; this always sets the value.
             manager.loaded.send_replace(true);
             inbox::settle_old(&manager).await;
+            packages::retime(&manager);
             manager.go_on();
             {
                 let manager = manager.clone();
@@ -1251,10 +1252,10 @@ impl Manager {
         let started = std::time::Instant::now();
         let policy = Policy::default();
         let hold_ok = policy::hold_until(&policy, Tier::Safe, false, 1_000) == 1_000 + 120 * 60_000
-            && policy::hold_until(&policy, Tier::Minor, false, 1_000) == 1_000 + 720 * 60_000
-            && policy::hold_until(&policy, Tier::Major, false, 1_000) == 0
+            && policy::hold_until(&policy, Tier::Minor, false, 1_000) == 1_000 + 120 * 60_000
+            && policy::hold_until(&policy, Tier::Major, false, 1_000) == 1_000 + 720 * 60_000
             && policy::hold_until(&policy, Tier::Minor, true, 5_000) == 5_000;
-        check("policy.hold", hold_ok, "safe and minor by the clock, major without a clock, urgent at once".into(), started);
+        check("policy.hold", hold_ok, "safe and minor wait 2 hours, major 12 hours, urgent starts at once".into(), started);
 
         let started = std::time::Instant::now();
         let ids_ok = crate::store::request_id("CT", 142) == "CT-0142" && repo_id("Cortex Term") == "cortexterm";

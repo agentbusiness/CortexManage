@@ -31,7 +31,7 @@ use crate::fetch;
 use crate::graph::{self, Graph};
 use cc_protocol::contracts::chatflow::{RunningResult, verbs as chatflow_verbs};
 use cc_protocol::contracts::frame::{
-    BundledResult, InstallManyParams, InstallManyResult, InstallParams, PackageSwapResult, PluginListResult, UpdateStageParams,
+    BundledResult, InstallManyParams, InstallManyResult, InstallParams, PackageSwapResult, PluginListResult, RetireParams, RetireResult, UpdateStageParams,
     UpdateStatus as FrameStatus, flows, methods as frame_methods,
 };
 use cc_protocol::contracts::lifecycle::{ProbeCheck, ProbeReport};
@@ -788,7 +788,23 @@ impl Updater {
             }
         };
         let bundled: BundledResult = call(ctx, frame_methods::PLUGINS_BUNDLED, json!({})).await.unwrap_or_default();
-        let items = self.reference_items(ctx, catalog.as_ref(), &bundled, platform, &running_frame).await.map_err(|e| e.message)?;
+        let mut items = self.reference_items(ctx, catalog.as_ref(), &bundled, platform, &running_frame).await.map_err(|e| e.message)?;
+        // A plugin the official releases dropped (a model engine replaced by another) retires, when
+        // this home took it from the app and the app does not carry it either: the frame checks both.
+        if let Some(catalog) = &catalog {
+            let dropped: Vec<String> = items
+                .iter()
+                .map(|(item, _)| item.plugin.clone())
+                .filter(|id| !catalog.plugins.contains_key(id) && !bundled.packages.iter().any(|package| &package.id == id))
+                .collect();
+            if !dropped.is_empty() {
+                match call::<RetireResult>(ctx, frame_methods::PLUGINS_RETIRE, json!(RetireParams { plugins: dropped })).await {
+                    // The frame announces each (plugin.unit); the screens read the plan again.
+                    Ok(result) => items.retain(|(item, _)| !result.retired.contains(&item.plugin)),
+                    Err(error) => tracing::warn!(error = %error.message, "cannot retire the plugins the releases dropped"),
+                }
+            }
+        }
         // A released plugin this machine has not installed yet.
         let known: Vec<String> = items.iter().map(|(item, _)| item.plugin.clone()).collect();
         let new: Vec<(PluginEntry, Asset)> = catalog

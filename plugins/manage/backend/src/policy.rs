@@ -70,25 +70,22 @@ pub fn inside(touch: &str, file: &str) -> bool {
     (touch.len() <= file.len() && touch[..] == file[..touch.len()]) || segments(&touch, &file)
 }
 
-/// How long a package of this tier is held, in minutes. None: it waits for a yes (major).
-pub fn hold_min(policy: &Policy, tier: Tier) -> Option<u32> {
+/// How long a package of this tier is held, in minutes.
+pub fn hold_min(policy: &Policy, tier: Tier) -> u32 {
     match tier {
-        Tier::Safe => Some(policy.hold_safe_min),
-        Tier::Minor => Some(policy.hold_minor_min),
-        Tier::Major => None,
+        Tier::Safe => policy.hold_safe_min,
+        Tier::Minor => policy.hold_minor_min,
+        Tier::Major => policy.hold_major_min,
     }
 }
 
-/// When a package's wait ends: `now` plus the tier's time (the time similar requests have to
-/// come in and join it). 0 for a major package (it waits for a yes), `now` for an urgent one.
-pub fn hold_until(policy: &Policy, tier: Tier, urgent: bool, now_ms: u64) -> u64 {
+/// When a package's wait ends: `from` plus the tier's time (the time similar requests have to
+/// come in and join it), or `from` itself for an urgent one.
+pub fn hold_until(policy: &Policy, tier: Tier, urgent: bool, from: u64) -> u64 {
     if urgent {
-        return now_ms;
+        return from;
     }
-    match hold_min(policy, tier) {
-        None => 0,
-        Some(minutes) => now_ms + u64::from(minutes) * 60_000,
-    }
+    from + u64::from(hold_min(policy, tier)) * 60_000
 }
 
 /// `[minutes, tokens, lines]`.

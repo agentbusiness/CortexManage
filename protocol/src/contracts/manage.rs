@@ -361,6 +361,9 @@ pub struct ReopenParams {
 pub struct Policy {
     pub hold_safe_min: u32,
     pub hold_minor_min: u32,
+    /// How long a major package waits before it starts by itself (owner, 2026-12-01).
+    #[serde(default = "hold_major_min")]
+    pub hold_major_min: u32,
     pub hold_max_min: u32,
     pub soak_safe_min: u32,
     pub soak_minor_min: u32,
@@ -387,11 +390,16 @@ pub struct Policy {
     pub train_day: u32,
 }
 
+fn hold_major_min() -> u32 {
+    720
+}
+
 impl Default for Policy {
     fn default() -> Self {
         Self {
             hold_safe_min: 120,
-            hold_minor_min: 720,
+            hold_minor_min: 120,
+            hold_major_min: hold_major_min(),
             hold_max_min: 1440,
             soak_safe_min: 720,
             soak_minor_min: 1440,

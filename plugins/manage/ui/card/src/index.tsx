@@ -38,7 +38,7 @@ function reachedAt(request: RequestView, key: Key): number {
 const TIER_SAYS: Record<string, string> = {
   safe: 'Nobody notices a difference.',
   minor: 'People notice the difference; nothing is redesigned.',
-  major: 'It changes how things are built, so it waits for your yes.',
+  major: 'It changes how things are built, so it waits longer for related work.',
 };
 
 /** The one sentence on where the work is. */
@@ -122,7 +122,6 @@ function Moment({ k, request, item, pack, items, now }: { k: Key; request: Reque
       return (
         <>
           {item?.paused ? <p><b>Paused.</b> It waits until you drag it to Coding.</p>
-            : pack && pack.hold_until_ms === 0 && pack.stage === 'held' ? <p>Waiting for your yes before coding.</p>
             : <p>Waiting so related requests can join.{item?.starts_ms ? <> <b>Starts {timeOf(item.starts_ms, now)}</b> by itself; drag it to Coding to start now.</> : null}</p>}
           {others.length > 0 && <p>Built together with {others.map((title, n) => <span key={title}>{n ? ', ' : ''}<b>“{title}”</b></span>)}.</p>}
         </>

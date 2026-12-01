@@ -86,6 +86,7 @@ export type Budget = [number, number, number];
 export interface Policy {
   hold_safe_min: number;
   hold_minor_min: number;
+  hold_major_min: number;
   hold_max_min: number;
   soak_safe_min: number;
   soak_minor_min: number;

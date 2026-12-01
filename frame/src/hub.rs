@@ -641,7 +641,8 @@ impl Frame {
 
     /// Every plugin as a unit (configured, installed and `[[ui_plugin_dir]]` owners).
     pub fn unit_list(&self) -> Vec<cc_protocol::contracts::frame::PluginUnit> {
-        self.units.all().iter().map(|unit| self.units.info_of(unit)).collect()
+        // A plugin set to retire at the next start is no longer one of this app's plugins.
+        self.units.all().iter().filter(|unit| !crate::units::retiring(&self.units.root, &unit.id)).map(|unit| self.units.info_of(unit)).collect()
     }
 
     pub fn plugin_list(&self) -> Vec<PluginInfo> {
@@ -865,6 +866,7 @@ impl Frame {
                 | methods::PLUGINS_INSTALL_MANY
                 | methods::PLUGINS_INSTALL_WAIT
                 | methods::PLUGINS_SWITCH
+                | methods::PLUGINS_RETIRE
                 | methods::UPDATE_STAGE
         )
     }
@@ -928,6 +930,13 @@ impl Frame {
                     return Err(RpcError::new(codes::UNAVAILABLE, "the frame is shutting down"));
                 }
                 to_value(&crate::units::switch_provider(&self, &params.category, &params.plugin).await?)
+            }
+            methods::PLUGINS_RETIRE => {
+                let params: cc_protocol::contracts::frame::RetireParams = parse_params(params)?;
+                if self.is_shutting_down() {
+                    return Err(RpcError::new(codes::UNAVAILABLE, "the frame is shutting down"));
+                }
+                to_value(&crate::units::retire(&self, &params.plugins).await)
             }
             methods::UI_OPEN => {
                 let (running, pid) = self.shell.open(&self).await?;
