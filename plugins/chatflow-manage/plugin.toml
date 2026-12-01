@@ -5,7 +5,7 @@
 id = "chatflow-manage"
 name = "Manage flow"
 version = "0.1.22"
-description = "The manager's chat flow: one model question per stage (assess, match, plan, validate, drift, converge, digest, why) and the answer to a person in a session (reply), each checked by the host, and the request's thread and composer."
+description = "The manager's chat flow: one model question per stage (assess, match, same, digest, why) and the answer to a person in a session (reply), each checked by the host, and the request's thread and composer."
 license = "UNLICENSED"
 platforms = ["macos", "linux"]
 
@@ -18,8 +18,8 @@ build = ["cargo", "build", "--release"]
 exec = "backend/target/release/cc-chatflow-manage"
 provides = [
   "chatflow-manage.turn", "chatflow-manage.steer", "chatflow-manage.cancel", "chatflow-manage.state", "chatflow-manage.running", "chatflow-manage.attachment.put",
-  "chatflow-manage.assess", "chatflow-manage.match", "chatflow-manage.same", "chatflow-manage.plan", "chatflow-manage.validate",
-  "chatflow-manage.drift", "chatflow-manage.converge", "chatflow-manage.digest", "chatflow-manage.why",
+  "chatflow-manage.assess", "chatflow-manage.match", "chatflow-manage.same",
+  "chatflow-manage.digest", "chatflow-manage.why",
   "chatflow-manage.delivery", "chatflow-manage.commit", "chatflow-manage.rules",
 ]
 uses = [

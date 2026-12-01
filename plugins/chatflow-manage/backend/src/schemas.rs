@@ -26,10 +26,6 @@ pub enum Shape {
     Obj(Vec<(String, Shape)>),
 }
 
-/// Placeholder of an enum filled at run time with a plan's task numbers (`depends_on`).
-pub const TASKS: &str = "@tasks";
-/// Placeholder of an enum of the point numbers CONVERGE was given.
-pub const POINTS: &str = "@points";
 /// Placeholder of an enum of the files a diff changes: an answer can only name a file that is there.
 pub const FILES: &str = "@files";
 
@@ -68,23 +64,6 @@ impl Shape {
             }
         }
         fill(self, placeholder, values).unwrap_or_else(|| self.clone())
-    }
-
-    /// The same shape with a top-level list capped at `most` items.
-    pub fn capped(&self, field: &str, most: usize) -> Shape {
-        match self {
-            Shape::Obj(properties) => Shape::Obj(
-                properties
-                    .iter()
-                    .map(|(key, shape)| match shape {
-                        Shape::List(item) if key == field => (key.clone(), Shape::ListMax(item.clone(), most)),
-                        Shape::ListMax(item, current) if key == field => (key.clone(), Shape::ListMax(item.clone(), most.min(*current))),
-                        other => (key.clone(), other.clone()),
-                    })
-                    .collect(),
-            ),
-            other => other.clone(),
-        }
     }
 
     /// An answer of this shape with every list holding one item: what the probe turns into the

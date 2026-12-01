@@ -1,7 +1,7 @@
 //! DELIVERY, COMMIT and RULES: how a repository ships, a commit's message, and the person's rules
 //! over a finished change.
 //!
-//! DELIVERY is like PLAN: first a short loop in which the model reads the repository's main branch
+//! DELIVERY is two parts: first a short loop in which the model reads the repository's main branch
 //! on GitHub with the three read-only tools (DELIVERY_READ), then one schema-bound question that
 //! writes each value with the file, line and words it stands on. The manage plugin keeps a value
 //! only when those words are found there. Nothing here writes or runs anything.
@@ -9,7 +9,7 @@
 use crate::data::Data;
 use crate::flow::Flow;
 use crate::llm::{self, Ask};
-use crate::plan::{Found, head_tail, shown, tools};
+use crate::reading::{Found, head_tail, shown, tools};
 use crate::stages::{Asked, blocks};
 use cc_protocol::contracts::manage::{CommitParams, DeliveryAnswer, DeliveryFact, DeliveryParams, DiscoverParams, RulesAnswer, RulesParams, methods as manage_methods};
 use cc_protocol::contracts::model::{ChatMessage, ToolCall};
@@ -124,8 +124,8 @@ impl Flow {
         let items: Vec<String> = found
             .iter()
             .map(|read| {
-                let output = head_tail(&read.output, data.limits.plan_evidence_chars, |lines| data.text("found_cut", &[("lines", &lines.to_string())]));
-                data.text("plan_found_item", &[("call", &read.call), ("output", output.trim_end())])
+                let output = head_tail(&read.output, data.limits.evidence_chars, |lines| data.text("found_cut", &[("lines", &lines.to_string())]));
+                data.text("found_item", &[("call", &read.call), ("output", output.trim_end())])
             })
             .collect();
         // What GitHub declares and what the files hold, then the step: the evidence right before

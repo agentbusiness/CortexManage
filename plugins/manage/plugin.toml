@@ -8,7 +8,7 @@
 id = "manage"
 name = "Manage"
 version = "0.1.34"
-description = "The lifecycle of a change: requests are assessed, planned and validated, held in packages, built by a runner under the watch, proven by the gates, landed and handed to the release train. With the sidebar, the card, the watch, the evidence, the inbox and the Hold switch."
+description = "The lifecycle of a change: requests are assessed (tagged, never planned by the manager), held in packages, built by a runner under the watch, proven by the gates, landed and handed to the release train. With the sidebar, the card, the watch, the evidence, the inbox and the Hold switch."
 license = "UNLICENSED"
 platforms = ["macos", "linux"]
 
@@ -40,8 +40,8 @@ uses = [
   "memory.stream.append", "memory.stream.read", "memory.stream.topics",
   "frame.project.open", "frame.session.create", "frame.session.update", "frame.journal.append", "frame.journal.patch",
   "mesh.link", "mesh.peers",
-  "chatflow-manage.assess", "chatflow-manage.match", "chatflow-manage.same", "chatflow-manage.plan", "chatflow-manage.validate",
-  "chatflow-manage.drift", "chatflow-manage.converge", "chatflow-manage.digest", "chatflow-manage.why",
+  "chatflow-manage.assess", "chatflow-manage.match", "chatflow-manage.same",
+  "chatflow-manage.digest", "chatflow-manage.why",
   "chatflow-manage.delivery", "chatflow-manage.commit", "chatflow-manage.rules",
   "vcs.github.credential", "vcs.github.file", "vcs.github.tree", "vcs.github.rules", "vcs.github.workflows",
   "vcs.github.pulls", "vcs.github.runs", "vcs.github.head", "vcs.github.tag",

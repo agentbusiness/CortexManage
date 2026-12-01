@@ -22,12 +22,6 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("prompts/assess.md", include_str!("../data/prompts/assess.md")),
     ("prompts/match.md", include_str!("../data/prompts/match.md")),
     ("prompts/same.md", include_str!("../data/prompts/same.md")),
-    ("prompts/discover.md", include_str!("../data/prompts/discover.md")),
-    ("prompts/plan.md", include_str!("../data/prompts/plan.md")),
-    ("prompts/plan_fields.md", include_str!("../data/prompts/plan_fields.md")),
-    ("prompts/validate.md", include_str!("../data/prompts/validate.md")),
-    ("prompts/drift.md", include_str!("../data/prompts/drift.md")),
-    ("prompts/converge.md", include_str!("../data/prompts/converge.md")),
     ("prompts/digest.md", include_str!("../data/prompts/digest.md")),
     ("prompts/why.md", include_str!("../data/prompts/why.md")),
     ("prompts/reply.md", include_str!("../data/prompts/reply.md")),
@@ -38,17 +32,13 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("schemas/assess.json", include_str!("../data/schemas/assess.json")),
     ("schemas/match.json", include_str!("../data/schemas/match.json")),
     ("schemas/same.json", include_str!("../data/schemas/same.json")),
-    ("schemas/plan.json", include_str!("../data/schemas/plan.json")),
-    ("schemas/validate.json", include_str!("../data/schemas/validate.json")),
-    ("schemas/drift.json", include_str!("../data/schemas/drift.json")),
-    ("schemas/converge.json", include_str!("../data/schemas/converge.json")),
     ("schemas/why.json", include_str!("../data/schemas/why.json")),
     ("schemas/delivery.json", include_str!("../data/schemas/delivery.json")),
     ("schemas/rules.json", include_str!("../data/schemas/rules.json")),
 ];
 
 /// The stages the flow runs; each must be in `stages.toml`.
-pub const STAGES: &[&str] = &["ASSESS", "MATCH", "SAME", "DISCOVER", "PLAN", "VALIDATE", "DRIFT", "CONVERGE", "DIGEST", "WHY", "REPLY", "DELIVERY_READ", "DELIVERY", "COMMIT", "RULES"];
+pub const STAGES: &[&str] = &["ASSESS", "MATCH", "SAME", "DIGEST", "WHY", "REPLY", "DELIVERY_READ", "DELIVERY", "COMMIT", "RULES"];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,17 +68,13 @@ fn delivery_tool_calls() -> u32 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    /// Tool calls PLAN's discovery may make before the plan is written.
-    pub plan_tool_calls: u32,
     /// Tool calls learning how a repository ships may make.
     #[serde(default = "delivery_tool_calls")]
     pub delivery_tool_calls: u32,
     /// Most characters of one tool result the model is shown (head and tail).
     pub tool_result_chars: usize,
-    /// Most characters of one tool result carried into the plan's own question.
-    pub plan_evidence_chars: usize,
-    /// Most tasks in a plan.
-    pub plan_max_tasks: usize,
+    /// Most characters of one tool result carried into DELIVERY's own question.
+    pub evidence_chars: usize,
     /// Most characters of a diff a question carries.
     pub diff_chars: usize,
     /// Lines `read` gives when the model names none, and hits `search` gives.
@@ -130,10 +116,6 @@ const SCHEMA_NEEDS: &[(&str, &[&str])] = &[
     ("assess", &["because", "kind", "surface", "major_because", "tier", "urgent_because", "questions", "title"]),
     ("match", &["because", "relation"]),
     ("same", &["because", "same_as"]),
-    ("plan", &["analysis", "goal", "approach", "architecture", "risks", "tasks", "note"]),
-    ("validate", &["necessary", "sensible", "fits", "provable", "reason"]),
-    ("drift", &["file", "line", "reason", "does_it"]),
-    ("converge", &["extra", "missing"]),
     ("why", &["why", "if_yes", "if_no"]),
     ("delivery", &["facts"]),
     ("rules", &["rule", "file", "quote", "reason", "breaks"]),
@@ -192,9 +174,6 @@ fn parse_stages(text: &str) -> Result<RawStages, String> {
         if config.tag.trim().is_empty() || config.prompts.is_empty() || config.max_tokens == 0 {
             return Err(format!("[stage.{stage}] needs a tag, a prompt and a token limit"));
         }
-    }
-    if raw.limits.plan_max_tasks == 0 {
-        return Err("limits.plan_max_tasks must be at least 1".into());
     }
     Ok(raw)
 }

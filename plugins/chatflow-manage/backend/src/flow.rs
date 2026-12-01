@@ -11,7 +11,7 @@
 use crate::data::Data;
 use cc_protocol::contracts::chatflow::{Attachment, AttachmentPutParams, FlowState, RunningResult, TurnResult, verbs};
 use cc_protocol::contracts::frame::{kinds, methods as frame_methods};
-use cc_protocol::contracts::manage::{AssessParams, CommitParams, ConvergeParams, DeliveryParams, DriftParams, MatchParams, PlanParams, SameParams, RequestFile, RulesParams, SayParams, ValidateParams, flow as stage_methods, methods as manage_methods};
+use cc_protocol::contracts::manage::{AssessParams, CommitParams, DeliveryParams, MatchParams, SameParams, RequestFile, RulesParams, SayParams, flow as stage_methods, methods as manage_methods};
 use cc_protocol::{Ctx, PluginEnv, RpcError, codes, parse_params, to_value};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 pub const CATEGORY: &str = stage_methods::CATEGORY;
 
 /// Every verb the flow serves (its hello's `provides`).
-pub const VERBS: &[&str] = &[verbs::TURN, verbs::STEER, verbs::CANCEL, verbs::STATE, verbs::RUNNING, verbs::ATTACHMENT_PUT, "assess", "match", "same", "plan", "validate", "drift", "converge", "digest", "why", "delivery", "commit", "rules"];
+pub const VERBS: &[&str] = &[verbs::TURN, verbs::STEER, verbs::CANCEL, verbs::STATE, verbs::RUNNING, verbs::ATTACHMENT_PUT, "assess", "match", "same", "digest", "why", "delivery", "commit", "rules"];
 
 /// Something in flight: a stage's model question, or a message on its way to the manage plugin.
 struct Run {
@@ -95,13 +95,10 @@ fn talk_facts(view: &Value) -> Option<Value> {
     if !text("ended_as").is_empty() || !matches!(text("stage").as_str(), "arrived" | "assessed" | "planned" | "validated" | "held") {
         return None;
     }
-    let points: Vec<Value> =
-        view.get("plan").and_then(|plan| plan.get("points")).and_then(Value::as_array).into_iter().flatten().filter_map(|point| point.get("title").cloned()).collect();
     let rated = [text("kind"), text("tier")].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
     Some(json!({
         "the_request_so_far": text("text"),
         "rated_as": rated,
-        "the_plan_so_far": points,
     }))
 }
 
@@ -284,26 +281,6 @@ impl Flow {
                 let params: SameParams = parse_params(params)?;
                 let running = self.begin("", "same", caller);
                 to_value(&self.same(params, &running.cancel).await?)
-            }
-            "plan" => {
-                let params: PlanParams = parse_params(params)?;
-                let running = self.begin(&params.session_id, "plan", caller);
-                to_value(&self.plan(params, &running.cancel).await?)
-            }
-            "validate" => {
-                let params: ValidateParams = parse_params(params)?;
-                let running = self.begin(&params.session_id, "validate", caller);
-                to_value(&self.validate(params, &running.cancel).await?)
-            }
-            "drift" => {
-                let params: DriftParams = parse_params(params)?;
-                let running = self.begin("", "drift", caller);
-                to_value(&self.drift(params, &running.cancel).await?)
-            }
-            "converge" => {
-                let params: ConvergeParams = parse_params(params)?;
-                let running = self.begin("", "converge", caller);
-                to_value(&self.converge(params, &running.cancel).await?)
             }
             "digest" => {
                 let params: Facts = parse_params(params)?;

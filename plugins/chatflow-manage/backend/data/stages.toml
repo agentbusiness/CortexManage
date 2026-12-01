@@ -5,7 +5,7 @@
 # Every stage is one question in a new context. A stage with a schema runs without thinking: the
 # grammar holds the whole generation, so a thinking block would take the decision's place.
 
-label = "chatflow-manage-data 2"
+label = "chatflow-manage-data 3"
 
 # Greedy: the same question decides the same way, and four-bit weights garble sampled JSON first.
 # No presence penalty: the grammar bounds every answer, and a penalty would push a copied quote
@@ -18,21 +18,16 @@ min_p = 0.0
 presence_penalty = 0.0
 
 [limits]
-# Tool calls PLAN's discovery may make before the plan is written.
-plan_tool_calls = 12
 # Tool calls learning how a repository ships may make.
 delivery_tool_calls = 16
 # The office model (Gemma 4 E4B) gives each call one 32k-token share of its pool, so a stage's
-# whole question and answer fit in 32k: the reading loops (12 or 16 results) and the plan's
-# question (12 results and its answer) are sized for that.
+# whole question and answer fit in 32k: the reading loop (16 results) and DELIVERY's question are
+# sized for that.
 # Most characters of one tool result the model is shown while it looks around (head and tail).
 tool_result_chars = 4000
-# Most characters of one tool result carried into the plan's own question (twelve of them must fit).
-plan_evidence_chars = 2500
-# The task numbers the plan's grammar can name (the grammar needs a list). The schema's own
-# `maxItems` (12) is the smaller and wins.
-plan_max_tasks = 40
-# Most characters of a diff DRIFT and CONVERGE are shown.
+# Most characters of one tool result carried into DELIVERY's own question.
+evidence_chars = 2500
+# Most characters of a diff COMMIT and RULES are shown.
 diff_chars = 60000
 # Lines `read` gives when the model names none; hits `search` gives.
 read_lines = 160
@@ -40,8 +35,8 @@ search_hits = 20
 # A call the model plugin refused (restarting, swapping, busy) is tried again for this long (seconds).
 refused_window_s = 600
 
-# tag: the model the stage claims on the mesh: `office`, the Gemma. A stronger model under another
-# tag would help PLAN, VALIDATE and DRIFT most: change their tag here.
+# tag: the model the stage claims on the mesh: `office`, the Gemma. The manager's model only
+# classifies and matches; it never plans: the builder's coding model plans from the code.
 [stage.ASSESS]
 tag = "office"
 prompts = ["assess"]
@@ -63,43 +58,6 @@ prompts = ["same"]
 schema = "same"
 sampling = "decision"
 max_tokens = 200
-
-# PLAN's reading before the plan: the only call that is offered tools (read, search, tree). No
-# thinking: choosing the next read needs none, and a thought cut off at its budget loses the call.
-[stage.DISCOVER]
-tag = "office"
-prompts = ["discover"]
-sampling = "decision"
-max_tokens = 400
-effort = "none"
-
-[stage.PLAN]
-tag = "office"
-prompts = ["plan", "plan_fields"]
-schema = "plan"
-sampling = "decision"
-max_tokens = 8000
-
-[stage.VALIDATE]
-tag = "office"
-prompts = ["validate"]
-schema = "validate"
-sampling = "decision"
-max_tokens = 300
-
-[stage.DRIFT]
-tag = "office"
-prompts = ["drift"]
-schema = "drift"
-sampling = "decision"
-max_tokens = 250
-
-[stage.CONVERGE]
-tag = "office"
-prompts = ["converge"]
-schema = "converge"
-sampling = "decision"
-max_tokens = 2500
 
 # The only free writing; nothing is decided from it.
 [stage.DIGEST]

@@ -1,7 +1,7 @@
 //! `cc-chatflow-manage`: CortexManage's chat flow (`chatflow-manage`, `chatflow@1`).
 //!
 //! Everything the manager asks a model goes through here, one question per call: ASSESS, MATCH,
-//! PLAN, VALIDATE, DRIFT, CONVERGE, WHY (each a JSON answer held to a schema, decoded greedily and
+//! SAME, WHY (each a JSON answer held to a schema, decoded greedily and
 //! checked by code) and DIGEST (two lines of text nothing is decided from). The manage plugin calls
 //! them and owns what happens with the answers. The flow keeps no records of its own.
 
@@ -10,16 +10,15 @@ mod data;
 mod delivery;
 mod flow;
 mod llm;
-mod plan;
+mod reading;
 mod schemas;
 mod stages;
 
 use cc_protocol::contracts::lifecycle::{Hello, ProbeCheck, ProbeReport};
-use cc_protocol::contracts::manage::Tier;
 use cc_protocol::{BoxFuture, Call, Ctx, Plugin, PluginEnv, RpcError, run_plugin};
 use data::Data;
 use flow::{CATEGORY, Flow};
-use schemas::{FILES, POINTS, TASKS};
+use schemas::FILES;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Instant;
@@ -73,30 +72,12 @@ fn probe(env: &PluginEnv) -> Vec<ProbeCheck> {
     let mut checks = vec![check("data", Ok(detail), started)];
 
     let files = vec!["src/sample.rs".to_owned()];
-    let one = vec!["1".to_owned()];
     // (stage, how its sample answer is read into the contract's type)
     type Read = fn(&Value, &Data) -> Result<(), String>;
     let stages: &[(&str, Read)] = &[
         ("ASSESS", |value, _| stages::read_assess(value, "CT-0001").map(|_| ())),
         ("MATCH", |value, _| stages::read_match(value).map(|_| ())),
         ("SAME", |value, _| stages::read_same(value, &["sample".to_owned()]).map(|_| ())),
-        ("PLAN", |value, data| {
-            let plan = plan::read_plan(value, "CT-0001", Tier::Minor, data)?;
-            let walk = plan.points.first().and_then(|point| point.walks.first()).ok_or("the plan's schema gives a task no walk")?;
-            if walk.do_.is_empty() || walk.see.is_empty() || walk.method.is_empty() {
-                return Err("the plan's schema gives a walk no `do`, `see` or `method`".into());
-            }
-            Ok(())
-        }),
-        ("VALIDATE", |value, _| stages::read_validate(value).map(|_| ())),
-        ("DRIFT", |value, _| stages::read_drift(value).map(|_| ())),
-        ("CONVERGE", |value, _| {
-            let answer = stages::read_converge(value)?;
-            if answer.extra.is_empty() || answer.missing.is_empty() {
-                return Err("the schema's `extra` or `missing` items lack `file`, `point` or `why`".into());
-            }
-            Ok(())
-        }),
         ("WHY", |value, _| stages::read_why(value).map(|_| ())),
         ("DELIVERY", |value, _| delivery::read_delivery(value).map(|_| ())),
         ("RULES", |value, _| {
@@ -112,7 +93,7 @@ fn probe(env: &PluginEnv) -> Vec<ProbeCheck> {
             if data.system(config).trim().is_empty() {
                 return Err("its prompt is empty".to_owned());
             }
-            let shape = data.shape(config).ok_or("it has no schema")?.filled(FILES, &files).filled(POINTS, &one).filled(TASKS, &one);
+            let shape = data.shape(config).ok_or("it has no schema")?.filled(FILES, &files);
             let sample = shape.sample();
             shape.check(&sample)?;
             read(&sample, &data)?;
@@ -122,7 +103,7 @@ fn probe(env: &PluginEnv) -> Vec<ProbeCheck> {
         checks.push(check(&stage.to_lowercase(), outcome, started));
     }
     // The two stages without a schema: their prompts, and the tag each claims.
-    for stage in ["DISCOVER", "DIGEST", "REPLY", "DELIVERY_READ", "COMMIT"] {
+    for stage in ["DIGEST", "REPLY", "DELIVERY_READ", "COMMIT"] {
         let started = Instant::now();
         let outcome = data.stage(stage).map_err(|error| error.message).and_then(|config| {
             if data.system(config).trim().is_empty() { Err("its prompt is empty".to_owned()) } else { Ok(format!("prompt read; claims a `{}` model", config.tag)) }

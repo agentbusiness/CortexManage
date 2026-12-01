@@ -1,4 +1,5 @@
-//! A request's way to its hold: arrived → assessed → planned → validated, then into a package
+//! A request's way to its hold: arrived → assessed (the model tags it) → planned (one task, the
+//! request in its own words; the manager's model plans nothing) → validated, then into a package
 //! ([`crate::packages`]). It runs as a background task, so `manage.request.create` answers at
 //! once. Every question of meaning is one call to the chat flow (`chatflow-manage`), which answers
 //! when the model has; everything else here is code.
@@ -13,7 +14,7 @@ use crate::packages;
 use cc_protocol::RpcError;
 use cc_protocol::contracts::charter::{self, Charter, Rule};
 use cc_protocol::contracts::manage::{
-    AssessParams, AssessedParams, Plan, PlanParams, Point, Question, Repo, Tier, ValidateAnswer, ValidateParams, ended, flow, kinds, stage,
+    AssessParams, AssessedParams, Plan, Point, Question, Repo, Tier, ended, flow, kinds, stage,
 };
 use cc_protocol::contracts::now_ms;
 use cc_protocol::contracts::standard;
@@ -182,7 +183,7 @@ async fn go(manager: &Arc<Manager>, id: &str, run: u64) {
                 Ok(true) | Err(()) => false,
                 Ok(false) => manager.is_current(id, run) && plan(manager, &rec, run).await,
             },
-            stage::PLANNED => validate(manager, &rec, run).await,
+            stage::PLANNED => finish(manager, id, run).await,
             stage::VALIDATED => {
                 packages::place(manager, id).await;
                 false
@@ -347,82 +348,10 @@ async fn assess(manager: &Arc<Manager>, rec: &ReqRec, run: u64) -> bool {
 // ---- plan --------------------------------------------------------------------------------------
 
 async fn plan(manager: &Arc<Manager>, rec: &ReqRec, run: u64) -> bool {
-    // The office model only classifies; the builder's coding model plans every request from the
-    // request's own words and the code (seen: the small model's "modify the logic" task made the
-    // builder change sound code for an error the main branch already filtered out).
-    let work = work_of(&rec.r.kind);
-    if !rec.r.kind.is_empty() {
-        return direct(manager, rec, work, run).await;
-    }
-    let id = rec.r.id.as_str();
-    let session = rec.r.session_id.clone();
-    let Ok(repo) = manager.repo(&rec.r.repo) else { return false };
-    let charter = charter_of(manager, &repo.repo.id).await;
-    let params = PlanParams {
-        session_id: session.clone(),
-        request: id.to_owned(),
-        text: rec.r.text.clone(),
-        repo: repo.repo.id.clone(),
-        repo_name: repo.repo.name.clone(),
-        identity: charter.identity,
-        rules: charter.rules,
-        tier: rec.r.tier,
-        kind: rec.r.kind.clone(),
-        note: rec.plan_note.clone(),
-    };
-    let mut plan: Plan = match manager.peer(flow::PLAN, json!(params)).await {
-        Ok(plan) => plan,
-        Err(error) => {
-            manager.unavailable(&format!("request:{id}"), flow::PLAN, &[session], &error).await;
-            return false;
-        }
-    };
-    manager.settled(&format!("request:{id}"));
-    if !manager.is_current(id, run) {
-        return false;
-    }
-    if plan.points.is_empty() {
-        decline(manager, id, &manager.t("declined_nothing", &[]), "model").await;
-        return false;
-    }
-    plan.version = manager.store.read(|data| data.plans.get(id).map(|plans| plans.len() as u32).unwrap_or(0)) + 1;
-    plan.created_ms = now_ms();
-    plan.note = rec.plan_note.clone();
-    // Points are numbered 1..n; a plan whose own numbers do not do that is numbered again.
-    let numbered = plan.points.iter().enumerate().all(|(index, point)| point.n == index as u32 + 1);
-    if !numbered {
-        let old: Vec<u32> = plan.points.iter().map(|point| point.n).collect();
-        let unique = old.iter().all(|n| *n != 0 && old.iter().filter(|other| *other == n).count() == 1);
-        for (index, point) in plan.points.iter_mut().enumerate() {
-            point.n = index as u32 + 1;
-            // What it depends on is kept only when the old numbers named points without doubt.
-            point.depends_on = if unique { point.depends_on.iter().filter_map(|n| old.iter().position(|o| o == n)).map(|at| at as u32 + 1).collect() } else { Vec::new() };
-        }
-    }
-    for point in &mut plan.points {
-        point.request = id.to_owned();
-        point.verdict.clear();
-        point.verdict_reason.clear();
-        for (index, walk) in point.walks.iter_mut().enumerate() {
-            if walk.id.is_empty() {
-                walk.id = format!("w{}.{}", point.n, index + 1);
-            }
-            walk.method = walk.method.trim().to_lowercase();
-        }
-    }
-    let parts = parts_of(&plan.points);
-    let seq = manager.entry(&session, kinds::PLAN, json!({"plan": plan})).await;
-    let count = plan.points.len().to_string();
-    let version = plan.version.to_string();
-    manager.store.put_plan(id, PlanRec { plan, entry_seq: seq });
-    manager.store.update_request(id, |rec| {
-        rec.r.parts = parts.clone();
-        rec.plan_note.clear();
-    });
-    manager.store.set_stage(id, stage::PLANNED);
-    manager.line(&session, &manager.t("line_planned", &[("count", &count), ("version", &version)])).await;
-    manager.changed("request", id, &rec.r.repo);
-    true
+    // The office model only classifies; it never plans. It plans without the code, and its plan
+    // only led the builder astray (its "modify the logic" made the builder change sound code for
+    // an error the main branch already filtered out). The builder's coding model finds it out.
+    direct(manager, rec, work_of(&rec.r.kind), run).await
 }
 
 /// No request gets a plan from the manager's model: one task, the request as it came, with its
@@ -461,172 +390,21 @@ async fn direct(manager: &Arc<Manager>, rec: &ReqRec, work: &str, run: u64) -> b
     finish(manager, id, run).await
 }
 
-// ---- validate ----------------------------------------------------------------------------------
-
-async fn validate(manager: &Arc<Manager>, rec: &ReqRec, run: u64) -> bool {
-    let id = rec.r.id.as_str();
-    let session = rec.r.session_id.clone();
-    let Ok(repo) = manager.repo(&rec.r.repo) else { return false };
-    let Some(mut plan_rec) = manager.store.read(|data| data.plan(id).cloned()) else { return false };
-    let charter = charter_of(manager, &repo.repo.id).await;
-    let standard_change = rec.r.kind == "standard";
-    let mut unfit: Vec<String> = Vec::new();
-    // Points the validator would keep but for "no walk proves it" (see below).
-    let mut unproven: Vec<usize> = Vec::new();
-    // One question per point, one after the other: the model answers one thing at a time.
-    for index in 0..plan_rec.plan.points.len() {
-        let point = plan_rec.plan.points[index].clone();
-        let touched = match standard_touches(manager, &repo.repo, &point.touches).await {
-            Ok(paths) => paths,
-            Err(error) => {
-                manager.unavailable(&format!("request:{id}"), standard::methods::TOUCHES, &[session], &error).await;
-                return false;
-            }
-        };
-        let touches_standard = !standard_change && !touched.is_empty();
-        let params = ValidateParams {
-            session_id: session.clone(),
-            text: rec.r.text.clone(),
-            point: Point { verdict: String::new(), verdict_reason: String::new(), ..point.clone() },
-            identity: charter.identity.clone(),
-            laws: charter.laws.clone(),
-            touches_standard,
-        };
-        let answer: ValidateAnswer = match manager.peer(flow::VALIDATE, json!(params)).await {
-            Ok(answer) => answer,
-            Err(error) => {
-                manager.unavailable(&format!("request:{id}"), flow::VALIDATE, &[session], &error).await;
-                return false;
-            }
-        };
-        if !manager.is_current(id, run) {
-            return false;
-        }
-        let (verdict, reason) = checked_verdict(manager, &answer, touches_standard);
-        if !answer.fits {
-            unfit.push(reason.clone());
-        }
-        if verdict == "ask" && answer.necessary && answer.sensible && answer.fits && answer.standard_safe && !answer.provable {
-            unproven.push(index);
-        }
-        let stored = &mut plan_rec.plan.points[index];
-        stored.verdict = verdict;
-        stored.verdict_reason = reason;
-    }
-    // The validator sees one point at a time and no tier. In a safe plan one walk proves several
-    // small tasks, so a point whose only fault is that it carries no walk of its own is kept when
-    // a kept point of the plan has one.
-    let proven = plan_rec.plan.points.iter().any(|point| point.verdict == "keep" && !point.walks.is_empty());
-    if rec.r.tier == Tier::Safe && proven {
-        for index in unproven {
-            let point = &mut plan_rec.plan.points[index];
-            point.verdict = "keep".into();
-            point.verdict_reason = manager.t("verdict_proven_together", &[("reason", &point.verdict_reason)]);
-        }
-    }
-    // A point the validator is not sure about is a person's to decide only in a major change.
-    // In any other the plan's own word stands: the point is kept.
-    if rec.r.tier != Tier::Major {
-        for point in plan_rec.plan.points.iter_mut().filter(|point| point.verdict == "ask") {
-            point.verdict = "keep".into();
-            point.verdict_reason = manager.t("verdict_kept_unsure", &[("reason", &point.verdict_reason)]);
-        }
-    }
-    manager.settled(&format!("request:{id}"));
-    manager.store.put_plan(id, plan_rec.clone());
-    show_verdicts(manager, &session, &plan_rec).await;
-    let total = plan_rec.plan.points.len();
-    // The request does not fit the app when most of its points do not.
-    if unfit.len() * 2 > total {
-        let reason = manager.t("declined_unfit", &[("reason", unfit.first().map(String::as_str).unwrap_or_default())]);
-        decline(manager, id, &reason, "model").await;
-        return false;
-    }
-    let asks: Vec<&Point> = plan_rec.plan.points.iter().filter(|point| point.verdict == "ask").collect();
-    if !asks.is_empty() {
-        // A point the validator is not sure about is the person's to decide.
-        let questions: Vec<Question> = asks
-            .iter()
-            .map(|point| Question {
-                id: format!("{POINT_QUESTION}{}", point.n),
-                text: manager.t("clarify_point", &[("title", &point.title), ("reason", &point.verdict_reason)]),
-                options: vec![manager.t("clarify_point_keep", &[]), manager.t("clarify_point_cut", &[])],
-                multi: false,
-                answer: Vec::new(),
-            })
-            .collect();
-        manager.store.update_request(id, |rec| rec.r.questions = questions.clone());
-        manager.store.set_stage(id, stage::CLARIFYING);
-        manager.entry(&session, kinds::CLARIFY, json!({"questions": questions})).await;
-        manager.line(&session, &manager.t("line_clarify_points", &[])).await;
-        manager.changed("request", id, &rec.r.repo);
-        return false;
-    }
-    finish(manager, id, run).await
-}
-
-/// The host's checks on a verdict: one of the four words, with a reason, and never "keep" for a
-/// point that reaches standard files in a change that is not a standard change. What fails
-/// becomes the cautious choice, `ask`.
-fn checked_verdict(manager: &Manager, answer: &ValidateAnswer, touches_standard: bool) -> (String, String) {
-    let verdict = answer.verdict.trim().to_lowercase();
-    let reason = answer.reason.trim().to_owned();
-    if !matches!(verdict.as_str(), "keep" | "cut" | "merge" | "ask") {
-        return ("ask".into(), if reason.is_empty() { manager.t("verdict_unclear", &[]) } else { reason });
-    }
-    if reason.is_empty() {
-        return ("ask".into(), manager.t("verdict_no_reason", &[]));
-    }
-    if verdict == "keep" && touches_standard && !answer.standard_safe {
-        return ("ask".into(), manager.t("verdict_standard", &[("reason", &reason)]));
-    }
-    (verdict, reason)
-}
-
-/// Put the verdicts into the plan's entry in the thread.
-async fn show_verdicts(manager: &Manager, session: &str, plan: &PlanRec) {
-    if plan.entry_seq == 0 {
-        return;
-    }
-    let Ok(host) = manager.host() else { return };
-    if let Err(error) = host.journal_set(session, plan.entry_seq, "plan", json!(plan.plan)).await {
-        tracing::warn!(session, error = %error.message, "the plan's entry was not updated with its verdicts");
-    }
-}
-
-/// The person answered the clarify form.
+/// The person answered the clarify form: the answers become part of the request, and it is
+/// assessed again. (A question about a plan's point, from when the manager's model planned, is
+/// dropped: the request is taken up again from its words.)
 pub async fn answered(manager: &Arc<Manager>, rec: &ReqRec) {
-    let id = rec.r.id.as_str();
-    let about_points = !rec.r.questions.is_empty() && rec.r.questions.iter().all(|question| question.id.starts_with(POINT_QUESTION));
-    if !about_points {
-        // The answers become part of the request, and it is assessed again.
-        let said: Vec<String> = rec.r.questions.iter().map(|question| format!("{} {}", question.text, question.answer.join(", "))).collect();
-        again(manager, id, &said.join("\n"), true);
-        return;
-    }
-    let Some(mut plan) = manager.store.read(|data| data.plan(id).cloned()) else { return };
-    for question in &rec.r.questions {
-        let Some(n) = question.id.strip_prefix(POINT_QUESTION).and_then(|n| n.parse::<u32>().ok()) else { continue };
-        // The first option is "keep it"; anything else leaves the point out.
-        let keep = question.answer.first() == question.options.first();
-        if let Some(point) = plan.plan.points.iter_mut().find(|point| point.n == n) {
-            point.verdict = if keep { "keep".into() } else { "cut".into() };
-            point.verdict_reason = manager.t(if keep { "verdict_person_keep" } else { "verdict_person_cut" }, &[("reason", &point.verdict_reason)]);
-        }
-    }
-    manager.store.put_plan(id, plan.clone());
-    show_verdicts(manager, &rec.r.session_id, &plan).await;
-    manager.store.update_request(id, |rec| rec.r.questions.clear());
-    let run = manager.next_run(id);
-    let (manager, id) = (manager.clone(), id.to_owned());
-    tokio::spawn(async move {
-        if finish(&manager, &id, run).await {
-            go(&manager, &id, run).await;
-        }
-    });
+    let said: Vec<String> = rec
+        .r
+        .questions
+        .iter()
+        .filter(|question| !question.id.starts_with(POINT_QUESTION))
+        .map(|question| format!("{} {}", question.text, question.answer.join(", ")))
+        .collect();
+    again(manager, &rec.r.id, &said.join("\n"), !said.is_empty());
 }
 
-/// After the verdicts are settled: what is left, the floor from the kept points, then validated.
+/// The request's one task is kept: the floor, then validated.
 async fn finish(manager: &Arc<Manager>, id: &str, run: u64) -> bool {
     let Ok(rec) = manager.request(id) else { return false };
     let session = rec.r.session_id.clone();

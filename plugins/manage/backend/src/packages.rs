@@ -354,11 +354,34 @@ async fn same_as(manager: &Arc<Manager>, rec: &ReqRec, candidates: Vec<SameCandi
     Ok(None)
 }
 
+/// A plan the manager's model wrote: the plan of one task in the request's words has a single
+/// point with no files, no walks and no approach.
+fn model_made(plan: &cc_protocol::contracts::manage::Plan) -> bool {
+    !plan.approach.is_empty() || plan.points.len() != 1 || plan.points.iter().any(|point| !point.touches.is_empty() || !point.walks.is_empty())
+}
+
 /// Once at start: the open reports not yet built are settled as not urgent unless their app
 /// crashed, and matched again with one question each, so the
 /// duplicates that came in before reports were matched on arrival become one piece of work. Those
 /// still being read are matched by their own run.
 pub async fn sweep(manager: &Arc<Manager>) {
+    // A request the manager's model planned, before it stopped planning, and not yet built: its
+    // plan is dropped and it goes to the builder as one task in its own words, like the rest.
+    let planned: Vec<String> = manager.store.read(|data| {
+        data.requests
+            .values()
+            .filter(|rec| rec.r.ended_as.is_empty() && matches!(rec.r.stage.as_str(), stage::PLANNED | stage::VALIDATED | stage::HELD))
+            .filter(|rec| data.plan(&rec.r.id).is_some_and(|plan| model_made(&plan.plan)))
+            .map(|rec| rec.r.id.clone())
+            .collect()
+    });
+    for id in planned {
+        if manager.request(&id).is_ok_and(|rec| rec.r.stage == stage::HELD) && !take_out(manager, &id) {
+            continue;
+        }
+        manager.store.set_stage(&id, stage::ASSESSED);
+        pipeline::spawn(manager, &id);
+    }
     // A report is urgent only when its app crashed: those made urgent before that rule, and not
     // by a person, are settled again; a held one is placed again, where it may join other work.
     let settle: Vec<String> = manager.store.read(|data| {

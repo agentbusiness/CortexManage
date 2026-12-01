@@ -10,13 +10,13 @@
 use crate::data::Data;
 use crate::flow::Flow;
 use crate::llm::{self, Ask};
-use crate::schemas::{self, FILES, POINTS, Shape};
+use crate::schemas::{self, Shape};
 use cc_protocol::contracts::manage::{
-    AssessParams, AssessedParams, ConvergeAnswer, ConvergeParams, DriftAnswer, DriftParams, MatchAnswer, MatchParams, Question, SameAnswer, SameParams, Tier, ValidateAnswer, ValidateParams, WhyAnswer,
+    AssessParams, AssessedParams, MatchAnswer, MatchParams, Question, SameAnswer, SameParams, Tier, WhyAnswer,
 };
 use cc_protocol::contracts::model::ChatMessage;
 use cc_protocol::{RpcError, codes};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 /// One constrained question.
@@ -44,10 +44,6 @@ fn parse(content: &str) -> Result<Value, String> {
 /// Blocks of a message, a blank line between them; empty ones are left out.
 pub fn blocks(parts: &[String]) -> String {
     parts.iter().map(|part| part.trim()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
-}
-
-pub fn list(data: &Data, items: &[String]) -> String {
-    items.iter().map(|item| item.trim()).filter(|item| !item.is_empty()).map(|item| data.text("list_item", &[("text", item)])).collect::<Vec<_>>().join("\n")
 }
 
 /// Letters, digits and single spaces, lower case: how a quote and its source are compared, so a
@@ -78,93 +74,6 @@ pub fn quoted(quote: &str, text: &str) -> bool {
     }
     let found = format!(" {text} ").contains(&format!(" {quote} "));
     found && (quote.split(' ').count() >= 3 || quote == text)
-}
-
-/// The files a unified diff changes, as it names them (`+++ b/<path>`; a deleted file by its
-/// `--- a/<path>`), in order.
-pub fn diff_files(diff: &str) -> Vec<String> {
-    let mut files: Vec<String> = Vec::new();
-    let mut old: Option<String> = None;
-    for line in diff.lines() {
-        let name = |rest: &str, side: &str| {
-            let path = rest.split('\t').next().unwrap_or(rest).trim();
-            (path != "/dev/null" && !path.is_empty()).then(|| path.strip_prefix(side).unwrap_or(path).to_owned())
-        };
-        if let Some(rest) = line.strip_prefix("--- ") {
-            old = name(rest, "a/");
-        } else if let Some(rest) = line.strip_prefix("+++ ") {
-            if let Some(file) = name(rest, "b/").or(old.take())
-                && !files.contains(&file)
-            {
-                files.push(file);
-            }
-            old = None;
-        }
-    }
-    files
-}
-
-/// The diff with each added or kept line's number in the changed file before it, counted from the
-/// hunk headers: the model reads a line's number instead of counting to it (it counts badly), and
-/// the number it answers with is the one the caller looks up.
-pub fn numbered(diff: &str) -> String {
-    let mut out = String::with_capacity(diff.len() + diff.len() / 8);
-    // Lines still to come in the open hunk (old side, new side), and the next new line's number.
-    let (mut old_left, mut new_left, mut next) = (0u64, 0u64, 0u64);
-    for line in diff.lines() {
-        if old_left == 0 && new_left == 0 {
-            if let Some((old, new)) = hunk(line) {
-                (old_left, new_left, next) = (old.1, new.1, new.0);
-            }
-            out.push_str(line);
-        } else if line.starts_with('+') {
-            out.push_str(&format!("{next:>5} {line}"));
-            next += 1;
-            new_left = new_left.saturating_sub(1);
-        } else if line.starts_with('-') {
-            out.push_str(&format!("      {line}"));
-            old_left = old_left.saturating_sub(1);
-        } else if line.starts_with('\\') {
-            // "\ No newline at end of file": not a line of either side.
-            out.push_str(&format!("      {line}"));
-        } else {
-            out.push_str(&format!("{next:>5} {line}"));
-            next += 1;
-            old_left = old_left.saturating_sub(1);
-            new_left = new_left.saturating_sub(1);
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// `@@ -a,b +c,d @@` -> ((a, b), (c, d)); a missing count is 1.
-fn hunk(line: &str) -> Option<((u64, u64), (u64, u64))> {
-    let rest = line.strip_prefix("@@ -")?;
-    let (old, rest) = rest.split_once(" +")?;
-    let (new, _) = rest.split_once(" @@")?;
-    let side = |text: &str| -> Option<(u64, u64)> {
-        match text.split_once(',') {
-            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
-            None => Some((text.parse().ok()?, 1)),
-        }
-    };
-    Some((side(old)?, side(new)?))
-}
-
-/// A diff no longer than the data set allows, cut at a line's end with a line saying so.
-fn fitted(data: &Data, diff: String) -> String {
-    let most = data.limits.diff_chars;
-    if diff.len() <= most {
-        return diff;
-    }
-    let mut end = most;
-    while !diff.is_char_boundary(end) {
-        end -= 1;
-    }
-    let end = diff[..end].rfind('\n').map_or(end, |at| at + 1);
-    let left = diff[end..].lines().count().to_string();
-    format!("{}{}", &diff[..end], data.text("diff_cut", &[("lines", &left)]))
 }
 
 /// The facts of DIGEST and WHY as lines a model reads: `name: value`, a list's items joined.
@@ -295,24 +204,6 @@ pub fn read_same(value: &Value, ids: &[String]) -> Result<SameAnswer, String> {
     Err(String::from("not listed"))
 }
 
-/// VALIDATE's answers; the verdict is the host's (see `Flow::validate`), never the model's.
-pub fn read_validate(value: &Value) -> Result<ValidateAnswer, String> {
-    let answer = |field: &str| value.get(field).and_then(Value::as_bool).ok_or_else(|| format!("`{field}` must be true or false"));
-    Ok(ValidateAnswer {
-        necessary: answer("necessary")?,
-        sensible: answer("sensible")?,
-        fits: answer("fits")?,
-        provable: answer("provable")?,
-        standard_safe: true,
-        verdict: String::new(),
-        reason: text_of(value, "reason"),
-    })
-}
-
-pub fn read_drift(value: &Value) -> Result<DriftAnswer, String> {
-    serde_json::from_value(value.clone()).map_err(|error| error.to_string())
-}
-
 pub fn read_why(value: &Value) -> Result<WhyAnswer, String> {
     let answer: WhyAnswer = serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
     if answer.why.trim().is_empty() {
@@ -322,23 +213,6 @@ pub fn read_why(value: &Value) -> Result<WhyAnswer, String> {
 }
 
 /// CONVERGE: `{file, why}` and `{point, why}` items as the contract's pairs.
-pub fn read_converge(value: &Value) -> Result<ConvergeAnswer, String> {
-    let mut answer = ConvergeAnswer::default();
-    for item in value.get("extra").and_then(Value::as_array).into_iter().flatten() {
-        let file = text_of(item, "file");
-        if !file.is_empty() && !answer.extra.iter().any(|(known, _)| *known == file) {
-            answer.extra.push((file, text_of(item, "why")));
-        }
-    }
-    for item in value.get("missing").and_then(Value::as_array).into_iter().flatten() {
-        let point: u32 = text_of(item, "point").parse().map_err(|_| "`point` must be a point's number")?;
-        if !answer.missing.iter().any(|(known, _)| *known == point) {
-            answer.missing.push((point, text_of(item, "why")));
-        }
-    }
-    Ok(answer)
-}
-
 // ---- the stages ----------------------------------------------------------------------------------
 
 impl Flow {
@@ -419,108 +293,6 @@ impl Flow {
         let asked = Asked { stage: "SAME", evidence, step: data.text("same_step", &[]), shape };
         let answer = self.decide(&data, asked, cancel, |value| read_same(value, &ids).map_err(|_| data.text("same_not_listed", &[("ids", &ids.join(", "))]))).await?;
         Ok(answer.unwrap_or_else(|_| SameAnswer { same_as: "none".into(), because: data.text("same_unreadable", &[]) }))
-    }
-
-    pub async fn validate(&self, params: ValidateParams, cancel: &CancellationToken) -> Result<ValidateAnswer, RpcError> {
-        let data = self.data()?;
-        let shape = data.shape(data.stage("VALIDATE")?).cloned().ok_or_else(|| RpcError::internal("VALIDATE has no schema"))?;
-        let point = &params.point;
-        let none = data.text("validate_none", &[]);
-        let or_none = |text: String| if text.trim().is_empty() { none.clone() } else { text };
-        let walks = point
-            .walks
-            .iter()
-            .map(|walk| match walk.method.as_str() {
-                "command" => data.text("validate_walk_command", &[("command", &walk.command), ("expect", &walk.expect), ("do", &walk.do_), ("see", &walk.see)]),
-                method => data.text("validate_walk", &[("do", &walk.do_), ("see", &walk.see), ("method", method)]),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        // The point is the subject, so it comes last: the request and the laws it is held against
-        // are read first, the host's own fact right before it.
-        let evidence = blocks(&[
-            if params.identity.trim().is_empty() { String::new() } else { data.text("block_identity", &[("text", params.identity.trim())]) },
-            if params.laws.is_empty() { String::new() } else { data.text("block_laws", &[("items", &list(&data, &params.laws))]) },
-            data.text("block_request", &[("text", params.text.trim())]),
-            data.text(if params.touches_standard { "validate_standard" } else { "validate_standard_clear" }, &[]),
-            data.text(
-                "validate_point",
-                &[("title", point.title.trim()), ("brief", &or_none(point.brief.trim().to_owned())), ("rules", &or_none(list(&data, &point.rules))), ("touches", &or_none(point.touches.join(", "))), ("walks", &or_none(walks))],
-            ),
-        ]);
-        let asked = Asked { stage: "VALIDATE", evidence, step: data.text("validate_step", &[]), shape };
-        let answer = self.decide(&data, asked, cancel, read_validate).await?;
-        let mut answer = match answer {
-            Ok(answer) => answer,
-            // Nothing is known, so nothing is claimed: a person decides.
-            Err(_) => return Ok(ValidateAnswer { necessary: false, sensible: false, fits: false, provable: false, standard_safe: !params.touches_standard, verdict: "ask".into(), reason: data.text("validate_unreadable", &[]) }),
-        };
-        // What the host knows, it does not ask: a point on a standard file is not standard-safe.
-        answer.standard_safe = !params.touches_standard;
-        // The verdict follows from the answers: kept when all hold, cut when the request does not
-        // ask for it, a person's otherwise. A small model's own verdict was the one answer no
-        // check could hold to anything.
-        let all = answer.necessary && answer.sensible && answer.fits && answer.provable && answer.standard_safe;
-        answer.verdict = if all { "keep" } else if !answer.necessary { "cut" } else { "ask" }.into();
-        if answer.reason.trim().is_empty() {
-            answer.verdict = "ask".into();
-            answer.reason = data.text("validate_no_reason", &[]);
-        }
-        Ok(answer)
-    }
-
-    pub async fn drift(&self, params: DriftParams, cancel: &CancellationToken) -> Result<DriftAnswer, RpcError> {
-        let data = self.data()?;
-        let files = diff_files(&params.diff);
-        if files.is_empty() {
-            // No changed file: nothing can do the task, and there is nothing to ask about.
-            return Ok(DriftAnswer { does_it: false, file: String::new(), line: 0, reason: data.text("drift_no_diff", &[]) });
-        }
-        let shape = data.shape(data.stage("DRIFT")?).ok_or_else(|| RpcError::internal("DRIFT has no schema"))?.filled(FILES, &files);
-        let evidence = blocks(&[
-            data.text("drift_task", &[("title", params.title.trim()), ("rules", &{ if params.rules.is_empty() { data.text("validate_none", &[]) } else { list(&data, &params.rules) } })]),
-            data.text("drift_diff", &[("diff", &fitted(&data, numbered(&params.diff)))]),
-        ]);
-        let asked = Asked { stage: "DRIFT", evidence, step: data.text("drift_step", &[]), shape };
-        let answer = self.decide(&data, asked, cancel, read_drift).await?;
-        let mut answer = answer.unwrap_or_else(|_| DriftAnswer { does_it: false, file: String::new(), line: 0, reason: data.text("drift_unreadable", &[]) });
-        // A yes points at a line (the caller then finds that line in the diff); one that does not is a no.
-        if answer.does_it && (answer.file.trim().is_empty() || answer.line == 0) {
-            answer.does_it = false;
-            answer.reason = format!("{} {}", data.text("drift_no_line", &[]), answer.reason.trim()).trim().to_owned();
-        }
-        Ok(answer)
-    }
-
-    pub async fn converge(&self, params: ConvergeParams, cancel: &CancellationToken) -> Result<ConvergeAnswer, RpcError> {
-        if params.points.is_empty() {
-            return Err(RpcError::invalid_params("there are no points to compare the change with"));
-        }
-        let data = self.data()?;
-        let files = diff_files(&params.diff);
-        if files.is_empty() {
-            // An empty change does none of the points: no model is needed to see that.
-            let why = data.text("drift_no_diff", &[]);
-            return Ok(ConvergeAnswer { extra: Vec::new(), missing: params.points.iter().map(|(n, _, _)| (*n, why.clone())).collect() });
-        }
-        let numbers: Vec<String> = params.points.iter().map(|(n, _, _)| n.to_string()).collect();
-        let shape = data.shape(data.stage("CONVERGE")?).ok_or_else(|| RpcError::internal("CONVERGE has no schema"))?.filled(FILES, &files).filled(POINTS, &numbers);
-        let points = params
-            .points
-            .iter()
-            .map(|(n, title, rules)| {
-                let rules: String = rules.iter().map(|rule| data.text("converge_rule", &[("text", rule.trim())])).collect();
-                data.text("converge_point", &[("n", &n.to_string()), ("title", title.trim()), ("rules", &rules)])
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let evidence = blocks(&[data.text("converge_points", &[("points", &points)]), data.text("converge_diff", &[("diff", &fitted(&data, params.diff.clone()))])]);
-        let asked = Asked { stage: "CONVERGE", evidence, step: data.text("converge_step", &[]), shape };
-        match self.decide(&data, asked, cancel, read_converge).await? {
-            Ok(answer) => Ok(answer),
-            // Empty lists would read as "the change is exactly the plan". It was not compared: say so.
-            Err(unusable) => Err(RpcError::new(codes::UNAVAILABLE, data.text("converge_failed", &[("problem", &unusable.problem)])).with_data(json!({"extra": [], "missing": [], "compared": false}))),
-        }
     }
 
     /// DIGEST: the only free writing. Two lines; nothing is decided from them.
