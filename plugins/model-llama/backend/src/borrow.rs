@@ -4,7 +4,7 @@
 //! the model produces them.
 
 use cc_protocol::contracts::mesh::PeersResult;
-use cc_protocol::contracts::model::tags;
+use cc_protocol::contracts::own::tags;
 use cc_protocol::{Ctx, RpcError};
 use serde_json::{Value, json};
 use std::time::Duration;

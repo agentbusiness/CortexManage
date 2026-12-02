@@ -20,7 +20,7 @@ use cc_protocol::contracts::frame::{
     UiOpenResult, UiPluginListResult, UiStatePutParams, UiStatePutResult, methods, topics,
 };
 use cc_protocol::contracts::lifecycle::{Hello, HelloAck};
-use cc_protocol::contracts::{category_of, contract_of, now_ms};
+use cc_protocol::contracts::{category_of, contract_of, now_ms, own};
 use cc_protocol::{BoxFuture, CallStream, Connection, Handler, IncomingRequest, Responder, RpcError, codes, parse_params, to_value};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -270,13 +270,13 @@ impl Frame {
     // ----- routing -----
 
     /// The flows installed here (plugins of the `chatflow` family, enabled), CortexManage's own
-    /// first; none installed: the coding flow.
+    /// first; none installed: CortexManage's flow.
     pub fn installed_flows(&self) -> Vec<String> {
         use cc_protocol::contracts::frame::flows;
         let mut installed: Vec<String> = self.sup.slots().iter().filter(|slot| !slot.is_disabled()).filter_map(|slot| flows::flow_of(&slot.category).map(str::to_owned)).collect();
-        installed.sort_by_key(|flow| (flow != flows::CODING, flow.clone()));
+        installed.sort_by_key(|flow| (flow != own::flows::MANAGE, flow.clone()));
         installed.dedup();
-        if installed.is_empty() { flows::default_flows() } else { installed }
+        if installed.is_empty() { own::flows::default_flows() } else { installed }
     }
 
     pub fn route(&self, category: &str) -> Option<Route> {
@@ -866,7 +866,7 @@ impl Frame {
                 | methods::PLUGINS_INSTALL_MANY
                 | methods::PLUGINS_INSTALL_WAIT
                 | methods::PLUGINS_SWITCH
-                | methods::PLUGINS_RETIRE
+                | own::frame_methods::PLUGINS_RETIRE
                 | methods::UPDATE_STAGE
         )
     }
@@ -931,8 +931,8 @@ impl Frame {
                 }
                 to_value(&crate::units::switch_provider(&self, &params.category, &params.plugin).await?)
             }
-            methods::PLUGINS_RETIRE => {
-                let params: cc_protocol::contracts::frame::RetireParams = parse_params(params)?;
+            own::frame_methods::PLUGINS_RETIRE => {
+                let params: own::RetireParams = parse_params(params)?;
                 if self.is_shutting_down() {
                     return Err(RpcError::new(codes::UNAVAILABLE, "the frame is shutting down"));
                 }

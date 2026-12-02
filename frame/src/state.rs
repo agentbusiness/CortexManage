@@ -11,9 +11,10 @@
 use crate::store::{Op, Outbox};
 use cc_protocol::contracts::frame::{
     ProjectDeleted,
-    flows, Project, Session, SessionCreateParams, SessionStatus, SessionUpdateParams, UiStateDocument,
+    Project, Session, SessionCreateParams, SessionStatus, SessionUpdateParams, UiStateDocument,
 };
 use cc_protocol::contracts::now_ms;
+use cc_protocol::contracts::own::flows;
 use cc_protocol::RpcError;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -38,6 +39,22 @@ struct Inner {
     deleted: BTreeMap<String, ProjectDeleted>,
 }
 
+/// A project kept with no flows (from before flows were named) takes this app's declared ones.
+fn with_flows(mut project: Project) -> Project {
+    if project.flows.is_empty() {
+        project.flows = flows::default_flows();
+    }
+    project
+}
+
+/// A session kept with no flow takes this app's declared one.
+fn with_flow(mut session: Session) -> Session {
+    if session.flow.is_empty() {
+        session.flow = flows::default_flow();
+    }
+    session
+}
+
 impl StateStore {
     /// Empty until [`StateStore::load`] fills it from the store.
     pub fn open(outbox: Outbox, legacy: PathBuf) -> StateStore {
@@ -59,10 +76,10 @@ impl StateStore {
     pub fn load(&self, projects: Vec<Project>, sessions: Vec<Session>, ui_state: Option<UiStateDocument>, deleted: Vec<ProjectDeleted>) {
         let mut inner = self.lock();
         for project in projects {
-            inner.projects.entry(project.id.clone()).or_insert(project);
+            inner.projects.entry(project.id.clone()).or_insert(with_flows(project));
         }
         for session in sessions {
-            inner.sessions.entry(session.id.clone()).or_insert(session);
+            inner.sessions.entry(session.id.clone()).or_insert(with_flow(session));
         }
         for project in deleted {
             if !inner.projects.contains_key(&project.project_id) {
@@ -75,6 +92,7 @@ impl StateStore {
         let mut restored = 0usize;
         for (id, project) in copy.projects {
             if !inner.projects.contains_key(&id) && !inner.deleted.contains_key(&id) {
+                let project = with_flows(project);
                 let _ = self.outbox.send(Op::PutProject(project.clone()));
                 inner.projects.insert(id, project);
                 restored += 1;
@@ -83,6 +101,7 @@ impl StateStore {
         for (id, session) in copy.sessions {
             let newer = inner.sessions.get(&id).is_none_or(|stored| stored.updated_ms < session.updated_ms);
             if newer && inner.projects.contains_key(&session.project_id) {
+                let session = with_flow(session);
                 let _ = self.outbox.send(Op::PutSession(session.clone()));
                 inner.sessions.insert(id, session);
                 restored += 1;

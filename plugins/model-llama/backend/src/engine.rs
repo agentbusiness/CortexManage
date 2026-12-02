@@ -19,8 +19,8 @@ use crate::server::{Launch, Server};
 use crate::store;
 use cc_protocol::contracts::model::{
     ChatParams, CompleteParams, HoldParams, ModelInfo, PrewarmParams, SelectParams, SelectResult, SlotState, SlotsResult, TokenizeParams, Variant, VariantsResult, methods,
-    tags,
 };
+use cc_protocol::contracts::own::tags;
 use cc_protocol::{Ctx, ItemSink, RpcError, codes, parse_params, to_value};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -134,8 +134,8 @@ impl Engine {
         let models = match &config.models_dir {
             Some(dir) => PathBuf::from(dir),
             None => {
-                let root = cc_shared_models::root();
-                cc_shared_models::move_in(&home.join("models"), &root);
+                let root = cortex_shared_models::root();
+                cortex_shared_models::move_in(&home.join("models"), &root);
                 root
             }
         };
@@ -468,6 +468,7 @@ impl Engine {
             engine_revision: ENGINE_REVISION.into(),
             extra,
             vision: None,
+            kind: cc_protocol::contracts::model::kinds::CHAT.into(),
         }
     }
 

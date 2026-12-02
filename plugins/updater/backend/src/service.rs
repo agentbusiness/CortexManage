@@ -31,10 +31,11 @@ use crate::fetch;
 use crate::graph::{self, Graph};
 use cc_protocol::contracts::chatflow::{RunningResult, verbs as chatflow_verbs};
 use cc_protocol::contracts::frame::{
-    BundledResult, InstallManyParams, InstallManyResult, InstallParams, PackageSwapResult, PluginListResult, RetireParams, RetireResult, UpdateStageParams,
+    BundledResult, InstallManyParams, InstallManyResult, InstallParams, PackageSwapResult, PluginListResult, UpdateStageParams,
     UpdateStatus as FrameStatus, flows, methods as frame_methods,
 };
 use cc_protocol::contracts::lifecycle::{ProbeCheck, ProbeReport};
+use cc_protocol::contracts::own::{RetireParams, RetireResult, frame_methods as own_frame_methods};
 use cc_protocol::contracts::source::{
     ReleaseMergeParams, ReleaseResetParams, ReleaseResetResult, ReleaseStatus, ReleaseStatusParams, UpdateResult, methods as source_methods,
 };
@@ -798,7 +799,7 @@ impl Updater {
                 .filter(|id| !catalog.plugins.contains_key(id) && !bundled.packages.iter().any(|package| &package.id == id))
                 .collect();
             if !dropped.is_empty() {
-                match call::<RetireResult>(ctx, frame_methods::PLUGINS_RETIRE, json!(RetireParams { plugins: dropped })).await {
+                match call::<RetireResult>(ctx, own_frame_methods::PLUGINS_RETIRE, json!(RetireParams { plugins: dropped })).await {
                     // The frame announces each (plugin.unit); the screens read the plan again.
                     Ok(result) => items.retain(|(item, _)| !result.retired.contains(&item.plugin)),
                     Err(error) => tracing::warn!(error = %error.message, "cannot retire the plugins the releases dropped"),

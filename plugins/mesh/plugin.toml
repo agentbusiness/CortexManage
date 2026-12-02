@@ -21,12 +21,16 @@ exec = "backend/target/release/cc-mesh"
 swap = "blue_green"
 provides = [
   "mesh.status", "mesh.pair.start", "mesh.pair.join", "mesh.pair.cancel", "mesh.members", "mesh.revoke",
-  "mesh.leave", "mesh.name", "mesh.card", "mesh.peers", "mesh.call", "mesh.place", "mesh.place.end",
-  "mesh.capacity", "mesh.projects", "mesh.link", "mesh.claim", "mesh.release", "mesh.reserve",
+  "mesh.leave", "mesh.card", "mesh.peers", "mesh.call", "mesh.name", "mesh.lend", "mesh.place",
+  "mesh.place.end", "mesh.capacity", "mesh.projects", "mesh.link", "mesh.claim", "mesh.release",
+  "mesh.reserve", "mesh.services", "mesh.service.call", "mesh.share.set", "mesh.share.revoke",
+  "mesh.share.list", "mesh.preview.list", "mesh.preview.open", "mesh.preview.close", "mesh.follow",
+  "mesh.unfollow", "mesh.presence.send", "mesh.guest.invite", "mesh.guest.revoke", "mesh.guest.list",
+  "mesh.site.publish", "mesh.site.unpublish", "mesh.image.push", "mesh.file.send",
 ]
-subscribes = ["model.", "plugin.state", "plugin.swapped", "session.changed", "project.", "memory.knowledge.changed"]
+subscribes = ["model.", "plugin.state", "plugin.swapped", "session.changed", "project.changed", "project.deleted", "memory.knowledge.changed"]
 publishes = ["mesh.changed"]
-uses = ["frame.machine", "frame.plugins.list", "frame.project.list", "frame.session.list", "memory.knowledge.list", "memory.graph.machine", "memory.graph.put", "memory.graph.retire", "memory.graph.query", "memory.stream.append", "memory.stream.read", "memory.stream.topics", "memory.settings.get", "memory.settings.set", "model.info", "model.slots", "model.metrics", "agents.scheduler", "container.list"]
+uses = ["frame.machine", "frame.plugins.list", "frame.project.list", "frame.session.list", "memory.knowledge.list", "memory.graph.machine", "memory.graph.put", "memory.graph.retire", "memory.graph.query", "memory.stream.append", "memory.stream.read", "memory.stream.topics", "memory.settings.get", "memory.settings.set", "model.info", "model.slots", "model.metrics", "agents.scheduler", "container.list", "browser.open", "browser.navigate", "browser.close"]
 
 # Defaults for the frame config's [plugin.config] table (the frame config's values win).
 [backend.config]

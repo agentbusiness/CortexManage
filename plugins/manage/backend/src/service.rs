@@ -50,7 +50,7 @@ pub const RUNNER_PREPARE: Duration = Duration::from_secs(20 * 60);
 pub const RUNNER_BUILD: Duration = Duration::from_secs(2 * 60 * 60);
 pub const RUNNER_LAND: Duration = Duration::from_secs(30 * 60);
 /// The flow every request's session belongs to.
-const FLOW: &str = "manage";
+const FLOW: &str = cc_protocol::contracts::own::flows::MANAGE;
 /// The shared service: requests from the other apps of the mesh.
 const SERVICE: &str = "manage.request";
 

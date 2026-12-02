@@ -16,6 +16,9 @@ function ModelPanel() {
   const info = state.info;
   const variants = useQuery<Variant[]>('model.variants', async (c) => (await c.call<{ variants: Variant[] }>('model.variants', {}))?.variants ?? [], { topics: ['model.state', 'plugin.swapped'] });
   const m = info.data;
+  // The model serving here has no model.variants: another app on this computer serves the model
+  // (the mesh handed this engine's over), so these weights are not the ones in use.
+  const handedOver = variants.errorCode === 'unknown_method';
   const list = variants.data ?? [];
   // The weights this engine loads: the active ones, else the ones being loaded (model.info names
   // them), else the default.
@@ -26,7 +29,12 @@ function ModelPanel() {
     : current.installed ? 'installed' : 'not downloaded yet';
   const progress = (
     <>
-      {variants.error && !variants.data && <ServiceProblem service="model" state={variants} className="inline-error" />}
+      {handedOver && (
+        <p className="hint" data-model-handover="">
+          Another app on this computer serves this model now{m?.model_id ? ` (${m.model_id})` : ''}. This app uses it and runs its own again when that app stops.
+        </p>
+      )}
+      {variants.error && !variants.data && !handedOver && <ServiceProblem service="model" state={variants} className="inline-error" />}
       {installLine(state.install) && state.install && (
         <div className="cx-model-install" data-install-phase={state.install.phase}>
           <progress max={state.install.total || 1} value={state.install.bytes} />

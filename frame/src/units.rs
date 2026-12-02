@@ -1620,7 +1620,7 @@ pub fn retiring(root: &Path, id: &str) -> bool {
 /// record) and the app does not carry now is disabled and marked; [`retire_marked`] moves its
 /// folder out at the next start. The caller (the updater) names the plugins the official releases
 /// no longer carry; one that does not qualify is left as it is.
-pub async fn retire(frame: &Arc<Frame>, plugins: &[String]) -> cc_protocol::contracts::frame::RetireResult {
+pub async fn retire(frame: &Arc<Frame>, plugins: &[String]) -> cc_protocol::contracts::own::RetireResult {
     let carried: BTreeSet<String> = bundled(frame.config.packages.as_deref()).packages.into_iter().map(|package| package.id).collect();
     let root = frame.units.root.clone();
     let mut retired = Vec::new();
@@ -1642,7 +1642,7 @@ pub async fn retire(frame: &Arc<Frame>, plugins: &[String]) -> cc_protocol::cont
         tracing::info!(plugin = %id, "the app and its releases no longer carry this plugin; it retires at the next start");
         retired.push(id.clone());
     }
-    cc_protocol::contracts::frame::RetireResult { retired }
+    cc_protocol::contracts::own::RetireResult { retired }
 }
 
 /// Move each plugin marked by [`retire`] to `.retired/`. Runs at start, before the plugins load.
