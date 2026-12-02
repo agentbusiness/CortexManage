@@ -53,6 +53,6 @@ runner = []
 
 [dependencies]
 # The mesh standard: the wire, the plugin runtime and the shared contracts.
-cortex-protocol = { git = "https://github.com/agentbusiness/CortexMeshStandard", tag = "v1.1.5" }
+cortex-protocol = { git = "https://github.com/agentbusiness/CortexMeshStandard", tag = "v1.1.6" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"

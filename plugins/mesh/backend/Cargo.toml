@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The mesh standard: the whole mesh, with this app's declarations (`src/main.rs`).
-cortex-mesh = { git = "https://github.com/agentbusiness/CortexMeshStandard", tag = "v1.1.5" }
+cortex-mesh = { git = "https://github.com/agentbusiness/CortexMeshStandard", tag = "v1.1.6" }
 cc-protocol = { path = "../../../protocol", features = ["agents", "container", "mesh"] }
 serde_json = "1.0.149"
 tokio = { version = "1.53", features = ["time"] }
